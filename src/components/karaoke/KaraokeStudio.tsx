@@ -19,14 +19,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { auth } from '../../firebase';
-import { openLoginModal } from '../../services/authHeaders';
+import { getFirebaseAuthHeaders, isUserSignedIn, openLoginModal } from '../../services/authHeaders';
 import {
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
   getByokQuotaStatus,
   getStoredByokKey,
 } from '../../services/byokService';
 import {
-  deductCredit,
+  applyServerSubscriptionSnapshot,
   getTotalCredits,
   loadUserSubscription,
 } from '../../services/subscriptionService';
@@ -406,18 +407,31 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
 
     setIsExplainingWord(true);
     try {
-      const res = await explainKaraokeWord(word, lineText, currentSong.language, { paidWithCredits });
+      const res: any = await explainKaraokeWord(word, lineText, currentSong.language, { paidWithCredits });
       wordExplainCacheRef.current.set(aiCacheKey, res);
       if (paidWithCredits) {
-        await deductCredit(1);
+        if (res?.subscription) {
+          applyServerSubscriptionSnapshot(res.subscription);
+        } else {
+          await loadUserSubscription(true);
+        }
       } else {
-        await consumeByokFreeQuota('karaoke_explain');
+        if (res?.byokUsage) {
+          applyServerByokUsageSnapshot(res.byokUsage);
+        } else {
+          await consumeByokFreeQuota('karaoke_explain');
+        }
         setExplainQuota(getByokQuotaStatus('karaoke_explain'));
       }
       setIsWordExplainAi(true);
       setWordExplain(res);
       setCreditFallbackModal(null);
     } catch (err: any) {
+      if (err?.subscription) {
+        applyServerSubscriptionSnapshot(err.subscription);
+      } else if (paidWithCredits) {
+        void loadUserSubscription(true);
+      }
       if (err?.authRequired || err?.status === 401) {
         setWordExplainNeedsLogin(true);
         setWordExplain({
@@ -456,24 +470,26 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
 
   const speakTappedWord = async (text: string) => {
     setIsSpeakingWord(true);
-    try {
-      const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
-      const res = await fetch('/api/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.audio) {
-          const audio = new Audio(`data:audio/mpeg;base64,${data.audio}`);
-          audio.onended = () => setIsSpeakingWord(false);
-          audio.onerror = () => setIsSpeakingWord(false);
-          await audio.play();
-          return;
+    if (isUserSignedIn()) {
+      try {
+        const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
+        const res = await fetch('/api/synthesize', {
+          method: 'POST',
+          headers: await getFirebaseAuthHeaders(),
+          body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.audio) {
+            const audio = new Audio(`data:audio/mpeg;base64,${data.audio}`);
+            audio.onended = () => setIsSpeakingWord(false);
+            audio.onerror = () => setIsSpeakingWord(false);
+            await audio.play();
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     try {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = isChinese ? 'zh-CN' : 'en-US';
@@ -551,6 +567,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
     if (missingTranslationCount / updatedLines.length > 0.3 && auth.currentUser) {
       setIsRetranslatingLrc(true);
       try {
+        const hasByokKey = Boolean(getStoredByokKey());
         const result = await translateKaraokeSong({
           resolved: {
             songKey: currentSong.songKey,
@@ -573,7 +590,8 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
             lrcCandidates: [],
           },
           difficulty: currentSong.difficulty,
-          useByokQuota: false,
+          useByokQuota: hasByokKey,
+          isCurated: Boolean(currentSong.curatedId),
           forceRetranslate: true,
         });
         if (result?.song) {
@@ -674,7 +692,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           />
 
           {/* Compact Controls Card */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3 shadow-2xs">
+          <div
+            id="tutorial-karaoke-studio-controls"
+            className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3 shadow-2xs"
+          >
             {/* Speed + Display Toggles Row */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -943,7 +964,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
         <div className="lg:col-span-7 flex-1 min-h-0 flex flex-col bg-white lg:rounded-3xl lg:border border-slate-200 lg:shadow-sm overflow-hidden">
           {/* Mode Switcher Tabs + Tap-to-Explain 2-Button Toggle */}
           <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 flex-1 sm:flex-none">
+            <div
+              id="tutorial-karaoke-studio-modes"
+              className="flex items-center gap-2 flex-1 sm:flex-none"
+            >
               <button
                 type="button"
                 onClick={() => setMode('sing')}
@@ -983,7 +1007,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
             </div>
 
             {mode === 'sing' && (
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <div
+                id="tutorial-karaoke-studio-wordtap"
+                className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200"
+              >
                 <span className="text-[10px] font-bold text-slate-500 px-1.5 hidden xl:inline">
                   เมื่อแตะคำ:
                 </span>
@@ -1016,7 +1043,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           </div>
 
           {/* Active Mode Content */}
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div
+            id="tutorial-karaoke-studio-workspace"
+            className="flex-1 min-h-0 overflow-hidden"
+          >
             {mode === 'sing' && (
               <KaraokeLyricsView
                 lines={currentSong.lines}

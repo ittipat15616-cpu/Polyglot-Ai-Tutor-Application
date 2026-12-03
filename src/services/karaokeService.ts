@@ -21,8 +21,9 @@ import {
   WordExplainResult,
   YouTubeSearchResult,
 } from '../types/karaoke';
-import { getStoredByokKey } from './byokService';
-import { getFirebaseAuthHeaders } from './authHeaders';
+import { applyServerByokUsageSnapshot, getStoredByokKey } from './byokService';
+import { applyServerSubscriptionSnapshot } from './subscriptionService';
+import { getFirebaseAuthHeaders, openLoginModal } from './authHeaders';
 
 const OFFSET_LOCAL_PREFIX = 'karaoke_sync_offset_v1_';
 const CACHED_KEYS_LOCAL = 'karaoke_known_cached_keys_v2';
@@ -453,8 +454,15 @@ export async function searchYouTubeSongs(queryText: string): Promise<{
   isDirectUrl: boolean;
   results: YouTubeSearchResult[];
 }> {
-  const res = await fetch(`/api/karaoke/search?q=${encodeURIComponent(queryText.trim())}`);
-  const data = await res.json();
+  const headers = await getFirebaseAuthHeaders();
+  const res = await fetch(`/api/karaoke/search?q=${encodeURIComponent(queryText.trim())}`, {
+    headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    openLoginModal();
+    throw new Error(data.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนค้นหาเพลงคาราโอเกะครับ');
+  }
   if (!res.ok) throw new Error(data.error || 'ค้นหาเพลงไม่สำเร็จ');
   return {
     isDirectUrl: Boolean(data.isDirectUrl),
@@ -510,10 +518,14 @@ export async function resolveKaraokeSong(params: {
   // 2. Call server to resolve YouTube + LRCLIB + check server cache
   const res = await fetch('/api/karaoke/resolve', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await getFirebaseAuthHeaders(),
     body: JSON.stringify(params),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    openLoginModal();
+    throw new Error(data.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนโหลดเพลงคาราโอเกะครับ');
+  }
   if (!res.ok) throw new Error(data.error || 'ไม่สามารถโหลดข้อมูลเพลงได้');
 
   if (data.cached && data.song) {
@@ -536,9 +548,17 @@ export async function translateKaraokeSong(params: {
   resolved: NonNullable<ResolveKaraokeResult['resolved']>;
   difficulty?: 'beginner' | 'intermediate' | 'advanced';
   useByokQuota: boolean;
+  isCurated?: boolean;
   forceRetranslate?: boolean;
-}): Promise<{ song: KaraokeSongData; cached: boolean; usedByok: boolean }> {
-  const byokKey = params.useByokQuota ? getStoredByokKey() : null;
+}): Promise<{
+  song: KaraokeSongData;
+  cached: boolean;
+  usedByok: boolean;
+  isCuratedFree?: boolean;
+  subscription?: any;
+  byokUsage?: any;
+}> {
+  const byokKey = params.useByokQuota || params.isCurated ? getStoredByokKey() : null;
   const res = await fetch('/api/karaoke/translate', {
     method: 'POST',
     headers: await getFirebaseAuthHeaders(),
@@ -557,8 +577,18 @@ export async function translateKaraokeSong(params: {
     err.status = res.status;
     err.byokInvalidKey = Boolean(data.byokInvalidKey);
     err.authRequired = Boolean(data.authRequired || (res.status === 401 && !data.byokInvalidKey));
-    err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || res.status === 429);
+    err.byokQuotaExhausted =
+      typeof data.byokQuotaExhausted === 'boolean'
+        ? data.byokQuotaExhausted
+        : Boolean(params.useByokQuota && res.status === 429);
     throw err;
+  }
+
+  if (data.subscription) {
+    applyServerSubscriptionSnapshot(data.subscription);
+  }
+  if (data.byokUsage) {
+    applyServerByokUsageSnapshot(data.byokUsage);
   }
 
   if (data.song) {
@@ -575,7 +605,7 @@ export async function searchAlternativeLrcVersions(
 ): Promise<LrcCandidate[]> {
   const res = await fetch('/api/karaoke/lrc-search', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await getFirebaseAuthHeaders(),
     body: JSON.stringify({
       title,
       artist,
@@ -583,6 +613,10 @@ export async function searchAlternativeLrcVersions(
       durationSec: options?.durationSec,
     }),
   });
+  if (res.status === 401) {
+    openLoginModal();
+    return [];
+  }
   if (!res.ok) return [];
   const data = await res.json();
   return Array.isArray(data.candidates) ? data.candidates : [];
@@ -615,6 +649,7 @@ export async function explainKaraokeWord(
     err.authRequired = Boolean(data.authRequired || (res.status === 401 && !data.byokInvalidKey));
     err.byokRequired = Boolean(data.byokRequired || res.status === 403);
     err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || (!paidWithCredits && res.status === 429));
+    if (data.subscription) err.subscription = data.subscription;
     throw err;
   }
   return data;

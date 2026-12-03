@@ -162,6 +162,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
 
         {activePool.length > 0 && (
           <button
+            id="tutorial-mistakes-drill-btn"
             type="button"
             onClick={() => startTargetedDrill()}
             className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -177,7 +178,7 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
       </div>
 
       {/* 4 Single-Elevation Metric Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div id="tutorial-mistakes-metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
           <div className="text-xs font-semibold text-slate-500">จุดอ่อนรอซ่อม</div>
           <div
@@ -266,7 +267,10 @@ export const MistakeNotebookView: React.FC<MistakeNotebookViewProps> = ({
       ) : (
         <div className="space-y-4">
           {/* Filter & Search Bar */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          <div
+            id="tutorial-mistakes-toolbar"
+            className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between"
+          >
             <div className="relative flex-1 min-w-0">
               <Search
                 size={15}

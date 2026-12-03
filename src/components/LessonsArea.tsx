@@ -17,6 +17,7 @@ import {
   ShadowingSentenceRecord,
 } from '../services/shadowingService';
 import { normalizeShadowingKey } from '../utils/shadowingMatcher';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../services/authHeaders';
 
 interface NavNode {
   id: string;
@@ -87,29 +88,32 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
         } catch (e) {}
       }
 
-      try {
-        const actualTTSLang = langToUse === 'EN_GRAMMAR' ? 'EN' : langToUse;
-        const reqBody: any = { text, lang: actualTTSLang };
-        if (actualTTSLang === 'EN' || actualTTSLang === 'EN_CEFR') {
-          reqBody.voice = 'en-US-ChristopherNeural';
+      if (isUserSignedIn()) {
+        try {
+          const actualTTSLang = langToUse === 'EN_GRAMMAR' ? 'EN' : langToUse;
+          const reqBody: any = { text, lang: actualTTSLang };
+          if (actualTTSLang === 'EN' || actualTTSLang === 'EN_CEFR') {
+            reqBody.voice = 'en-US-ChristopherNeural';
+          }
+          const res = await fetch('/api/synthesize', {
+            method: 'POST',
+            headers: await getFirebaseAuthHeaders(),
+            body: JSON.stringify(reqBody)
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.audio) {
+              const audio = new Audio("data:audio/mp3;base64," + data.audio);
+              (window as any).currentEdgeAudio = audio;
+              audio.onended = () => setIsPlayingAI(false);
+              audio.onerror = () => setIsPlayingAI(false);
+              audio.play().catch(() => setIsPlayingAI(false));
+              return;
+            }
+          }
+        } catch (err) {
+          console.error('TTS server error, falling back to Speech Synthesis', err);
         }
-        const res = await fetch('/api/synthesize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(reqBody)
-        });
-        const data = await res.json();
-        
-        if (data.audio) {
-          const audio = new Audio("data:audio/mp3;base64," + data.audio);
-          (window as any).currentEdgeAudio = audio;
-          audio.onended = () => setIsPlayingAI(false);
-          audio.onerror = () => setIsPlayingAI(false);
-          audio.play().catch(() => setIsPlayingAI(false));
-          return;
-        }
-      } catch (err) {
-        console.error('TTS server error, falling back to Speech Synthesis', err);
       }
 
       // Fallback only when API fails
@@ -177,7 +181,7 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
             <p className="text-gray-500 text-sm">บทเรียนคำศัพท์ IELTS 1000 คำ (บทละ 50 คำ)</p>
           </button>
 
-          <button onClick={() => push({ id: 'EN_CEFR', title: 'English CEFR' })} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:border-purple-200 hover:shadow-md transition-all group text-left">
+          <button id="tutorial-cefr-card" onClick={() => push({ id: 'EN_CEFR', title: 'English CEFR' })} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:border-purple-200 hover:shadow-md transition-all group text-left">
             <div className="w-14 h-14 bg-purple-50 text-purple-500 rounded-xl flex items-center justify-center mb-6 group-hover:scale-110 transition-transform text-2xl">🌍</div>
             <h3 className="text-2xl font-bold mb-2">English (CEFR)</h3>
             <p className="text-gray-500 text-sm">อิงตามมาตรฐานยุโรป (A1 - C2)</p>
@@ -220,7 +224,7 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
             {levels.map((l) => (
               <button 
                 key={l} 
-                id={l.includes('Beginner') || l.includes('Basic') ? 'tutorial-lesson-beginner' : (l.includes('1') ? (langKey === 'CN' ? 'tutorial-hsk1-card' : 'tutorial-lesson-1') : undefined)}
+                id={l.includes('Beginner') || l.includes('Basic') ? 'tutorial-lesson-beginner' : (l === 'HSK Level 7-9' ? 'tutorial-hsk79-card' : (l.includes('1') ? (langKey === 'CN' ? 'tutorial-hsk1-card' : 'tutorial-lesson-1') : undefined))}
                 onClick={() => {
                   if (langKey === 'EN_GRAMMAR') {
                     push({ id: 'grammar_topics', title: l, data: { level: l } });
@@ -366,20 +370,23 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
                                   </div>
 
                                   <div className="flex items-center gap-2 flex-wrap">
-                                    <SaveToWordbookButton
-                                      word={item.word}
-                                      lang={isCn ? 'CN' : 'EN'}
-                                      meaningTh={item.th || ''}
-                                      reading={isCn ? item.pinyin : item.phonetic}
-                                      partOfSpeech={isEn ? item.type : undefined}
-                                      example={item.example}
-                                      exampleTh={item.exampleTh || item.example_th}
-                                      source="lessons"
-                                      sourceLabel={listCategory === listTitle ? listCategory : `${listCategory} - ${listTitle}`}
-                                      size="sm"
-                                      compactLabel
-                                    />
+                                    <span id={idx === 0 ? 'tutorial-lesson-save-srs-1' : undefined} className="inline-flex">
+                                      <SaveToWordbookButton
+                                        word={item.word}
+                                        lang={isCn ? 'CN' : 'EN'}
+                                        meaningTh={item.th || ''}
+                                        reading={isCn ? item.pinyin : item.phonetic}
+                                        partOfSpeech={isEn ? item.type : undefined}
+                                        example={item.example}
+                                        exampleTh={item.exampleTh || item.example_th}
+                                        source="lessons"
+                                        sourceLabel={listCategory === listTitle ? listCategory : `${listCategory} - ${listTitle}`}
+                                        size="sm"
+                                        compactLabel
+                                      />
+                                    </span>
                                     <button
+                                      id={idx === 0 ? 'tutorial-lesson-pin-1' : undefined}
                                       onClick={() => {
                                         const bookmarkData = { stack, wordIndex: idx, wordText: item.word };
                                         const bTitle = `${listCategory} (${listTitle}) - คำว่า "${item.word}"`;
@@ -437,6 +444,7 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
                                             <Volume2 size={16} />
                                           </button>
                                           <button
+                                            id={idx === 0 ? 'tutorial-lesson-shadowing-1' : undefined}
                                             type="button"
                                             onClick={() =>
                                               setOpenShadowingKey(isShadowOpen ? null : cardKey)
@@ -696,7 +704,7 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
     <div className="w-full h-full relative">
       {/* Resume Progress Banner */}
       {stack.length === 1 && bookmark && bookmark.data && (
-        <div className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+        <div id="tutorial-lesson-resume-banner" className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
               <Bookmark className="text-amber-300" size={22} />

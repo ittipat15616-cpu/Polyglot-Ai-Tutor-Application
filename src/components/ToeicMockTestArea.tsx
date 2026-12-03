@@ -9,6 +9,7 @@ import { logMistakesBatch } from '../services/mistakeService';
 import { deductCredit } from '../services/subscriptionService';
 import { toeicReadingData } from '../data/toeicReadingData';
 import { toeicListeningData } from '../data/toeicListeningData';
+import { showConfirm } from './AppDialogProvider';
 
 interface ToeicMockTestAreaProps {
   examId: string; // e.g. "toeic_reading_1"
@@ -269,7 +270,16 @@ export default function ToeicMockTestArea({ examId, mode, onBack }: ToeicMockTes
               <span>{formatTime(timeLeft)}</span>
             </div>
             <button
-              onClick={() => { if(window.confirm('ต้องการส่งข้อสอบใช่หรือไม่?')) handleSubmit(); }}
+              onClick={async () => {
+                const ok = await showConfirm({
+                  title: 'ยืนยันการส่งข้อสอบ',
+                  message: 'ต้องการส่งข้อสอบชุดนี้เพื่อตรวจคะแนนใช่หรือไม่?',
+                  confirmLabel: 'ส่งข้อสอบ',
+                  cancelLabel: 'ทำต่อ',
+                  tone: 'warning',
+                });
+                if (ok) handleSubmit();
+              }}
               disabled={isSubmitting}
               className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 sm:px-5 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold shadow-xs transition-colors shrink-0"
             >

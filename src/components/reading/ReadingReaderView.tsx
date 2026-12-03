@@ -23,6 +23,7 @@ import {
   ReadingStory,
 } from '../../types/reading';
 import { allCNVocab, allENVocab } from '../../data/vocabData';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 import SaveToWordbookButton from '../wordbook/SaveToWordbookButton';
 import { recordReadingCompletion } from '../../services/readingService';
 import { logMistakesBatch } from '../../services/mistakeService';
@@ -283,7 +284,7 @@ export default function ReadingReaderView({
     const cacheKey = `${story.lang}:${text}`;
     let base64 = ttsCache.get(cacheKey);
 
-    if (!base64) {
+    if (!base64 && isUserSignedIn()) {
       try {
         const reqBody: Record<string, string> = {
           text,
@@ -292,7 +293,7 @@ export default function ReadingReaderView({
         if (!isCn) reqBody.voice = 'en-US-ChristopherNeural';
         const res = await fetch('/api/synthesize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getFirebaseAuthHeaders(),
           body: JSON.stringify(reqBody),
         });
         if (res.ok) {
@@ -553,7 +554,10 @@ export default function ReadingReaderView({
         <p className="text-sm text-slate-500 mt-1">{story.summaryTh}</p>
 
         {/* Sticky-friendly Audio & Display Control Bar */}
-        <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div
+          id="tutorial-reading-audio-bar"
+          className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3"
+        >
           <div className="flex items-center gap-2.5 flex-wrap">
             <button
               type="button"
@@ -695,7 +699,10 @@ export default function ReadingReaderView({
       )}
 
       {/* Interactive Story Body */}
-      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-7 mb-6">
+      <div
+        id="tutorial-reading-story-body"
+        className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-7 mb-6"
+      >
         <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
             <BookOpen size={14} className="text-indigo-500" />
@@ -806,7 +813,10 @@ export default function ReadingReaderView({
 
       {/* Key Vocabulary Deck */}
       {story.vocab.length > 0 && (
-        <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-6 mb-6">
+        <div
+          id="tutorial-reading-vocab-deck"
+          className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-6 mb-6"
+        >
           <h2 className="text-lg font-extrabold text-slate-900 mb-1">
             คำศัพท์สำคัญจากเรื่อง ({story.vocab.length} คำ)
           </h2>
@@ -865,7 +875,10 @@ export default function ReadingReaderView({
 
       {/* 3-Question Comprehension Quiz */}
       {story.quiz.length > 0 && (
-        <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-7 mb-6">
+        <div
+          id="tutorial-reading-quiz"
+          className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-7 mb-6"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
               <h2 className="text-lg font-extrabold text-slate-900">

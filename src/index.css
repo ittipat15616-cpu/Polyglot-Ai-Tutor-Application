@@ -366,3 +366,39 @@ html, body, #root {
 @media (min-width: 768px) {
   .fab-ai { bottom: 20px; right: 24px; }
 }
+
+/* ── First-visit 10s subtle glow nudge on Tutorial button ── */
+@keyframes tutorialNudgeHalo {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+.tutorial-nudge-glow {
+  position: relative;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.9), 0 0 18px rgba(245, 158, 11, 0.55);
+}
+
+.tutorial-nudge-glow::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 14px;
+  border: 2px solid rgba(251, 191, 36, 0.95);
+  pointer-events: none;
+  animation: tutorialNudgeHalo 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutorial-nudge-glow::after {
+    animation: none;
+    opacity: 0.85;
+    transform: scale(1);
+  }
+}
+

@@ -3,7 +3,6 @@ import {
   Languages,
   Wand2,
   Camera,
-  Mic,
   History,
   Key,
   Sparkles,
@@ -27,10 +26,10 @@ import {
   hasActiveByokKey,
 } from '../../services/byokService';
 import TextTranslatePanel from './TextTranslatePanel';
-import NativePolishPanel from './NativePolishPanel';
 import PhotoTranslatePanel from './PhotoTranslatePanel';
-import VoiceInterpreterPanel from './VoiceInterpreterPanel';
+import NativePolishPanel from './NativePolishPanel';
 import TranslatorHistoryDrawer from './TranslatorHistoryDrawer';
+import { emitTutorialContext } from '../../utils/tutorialContext';
 
 interface TranslatorAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -44,9 +43,8 @@ const STUDIO_MODES: Array<{
   icon: React.ComponentType<{ size?: number }>;
 }> = [
   { id: 'text', label: 'แปลข้อความ & โทน', shortLabel: 'แปลข้อความ', icon: Languages },
-  { id: 'polish', label: 'เกลาประโยคเจ้าของภาษา', shortLabel: 'เกลาประโยค', icon: Wand2 },
   { id: 'photo', label: 'แปลรูปภาพ / เมนู', shortLabel: 'แปลรูปภาพ', icon: Camera },
-  { id: 'voice', label: 'ล่ามเสียง 2 ฝั่ง', shortLabel: 'ล่าม 2 ฝั่ง', icon: Mic },
+  { id: 'polish', label: 'เกลาประโยคเจ้าของภาษา', shortLabel: 'เกลาประโยค', icon: Wand2 },
 ];
 
 export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
@@ -93,6 +91,10 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
     };
   }, [refreshQuotaAndByok]);
 
+  useEffect(() => {
+    emitTutorialContext('translate', mode);
+  }, [mode]);
+
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
   }, []);
@@ -132,12 +134,13 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            ไทย • อังกฤษ • จีนกลาง (เจาะลึก) + ญี่ปุ่น • เกาหลี — ปรับโทน แยกศัพท์ลงสมุด เกลาประโยค แปลภาพ และล่าม 2 ฝั่ง
+            ไทย • อังกฤษ • จีนกลาง (เจาะลึก) + ญี่ปุ่น • เกาหลี — ปรับโทน แยกศัพท์ลงสมุด แปลรูปภาพ และเกลาประโยค
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
+            id="tutorial-translate-byok-btn"
             type="button"
             onClick={onOpenByok}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
@@ -156,6 +159,7 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
           </button>
 
           <button
+            id="tutorial-translate-history-btn"
             type="button"
             onClick={() => {
               handleRefreshHistory();
@@ -176,7 +180,10 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
       </div>
 
       {/* Single-Row Segmented Mode Navigation */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 bg-white border border-indigo-100 rounded-2xl shadow-2xs">
+      <div
+        id="tutorial-translate-mode-tabs"
+        className="grid grid-cols-3 gap-1.5 p-1.5 bg-white border border-indigo-100 rounded-2xl shadow-2xs"
+      >
         {STUDIO_MODES.map((m) => {
           const Icon = m.icon;
           const active = mode === m.id;
@@ -215,17 +222,6 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
         />
       )}
 
-      {mode === 'polish' && (
-        <NativePolishPanel
-          initialText={polishDraft.text}
-          initialLang={polishDraft.lang}
-          hasByok={hasByok}
-          onOpenByok={onOpenByok}
-          onNotify={showToast}
-          onSavedListChanged={handleRefreshSaved}
-        />
-      )}
-
       {mode === 'photo' && (
         <PhotoTranslatePanel
           hasByok={hasByok}
@@ -236,9 +232,11 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
         />
       )}
 
-      {mode === 'voice' && (
-        <VoiceInterpreterPanel
-          defaultForeignLang={defaultForeignLang}
+      {mode === 'polish' && (
+        <NativePolishPanel
+          initialText={polishDraft.text}
+          initialLang={polishDraft.lang}
+          hasByok={hasByok}
           onOpenByok={onOpenByok}
           onNotify={showToast}
           onSavedListChanged={handleRefreshSaved}

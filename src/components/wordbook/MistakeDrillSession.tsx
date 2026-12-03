@@ -18,6 +18,7 @@ import {
 } from '../../services/mistakeService';
 import { allCNVocab, allENVocab } from '../../data/vocabData';
 import SaveToWordbookButton from './SaveToWordbookButton';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 
 interface MistakeDrillSessionProps {
   items: MistakeEntry[];
@@ -129,25 +130,27 @@ export const MistakeDrillSession: React.FC<MistakeDrillSessionProps> = ({
       } catch {}
     }
     setIsSpeaking(true);
-    try {
-      const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
-      const res = await fetch('/api/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.audio) {
-          const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
-          audioRef.current = audio;
-          audio.onended = () => setIsSpeaking(false);
-          audio.onerror = () => setIsSpeaking(false);
-          await audio.play();
-          return;
+    if (isUserSignedIn()) {
+      try {
+        const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
+        const res = await fetch('/api/synthesize', {
+          method: 'POST',
+          headers: await getFirebaseAuthHeaders(),
+          body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.audio) {
+            const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+            audioRef.current = audio;
+            audio.onended = () => setIsSpeaking(false);
+            audio.onerror = () => setIsSpeaking(false);
+            await audio.play();
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     try {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = isChinese ? 'zh-CN' : 'en-US';

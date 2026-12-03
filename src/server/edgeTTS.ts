@@ -3,6 +3,7 @@ import crypto from "crypto";
 import path from "path";
 import fs from "fs";
 import os from "os";
+import { BoundedLruCache } from "./lruCache";
 
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const CHROMIUM_MAJOR_VERSION = "143";
@@ -317,7 +318,144 @@ try {
   }
 } catch (e) {}
 
-const memoryCache = new Map<string, Buffer>();
+// Bounded RAM cache: max 500 entries, 30 MB total bytes, 6h TTL
+const memoryCache = new BoundedLruCache<string, Buffer>({
+  maxEntries: 500,
+  maxTotalBytes: 30 * 1024 * 1024,
+  ttlMs: 6 * 60 * 60 * 1000,
+  sizeOf: (buf) => buf.length,
+});
+
+// Bounded /tmp disk cache cleanup settings (important on Cloud Run tmpfs!)
+const MAX_DISK_CACHE_FILES = 600;
+const MAX_DISK_CACHE_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_DISK_FILE_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const DISK_PRUNE_MIN_INTERVAL_MS = 5 * 60 * 1000; // At most once per 5 min on write triggers
+let isPruningDisk = false;
+let lastDiskPruneAt = 0;
+
+export async function pruneEdgeTtsDiskCache(force = false): Promise<void> {
+  if (isPruningDisk) return;
+  const now = Date.now();
+  if (!force && now - lastDiskPruneAt < DISK_PRUNE_MIN_INTERVAL_MS) return;
+
+  isPruningDisk = true;
+  lastDiskPruneAt = now;
+  try {
+    const entries = await fs.promises.readdir(CACHE_DIR).catch(() => [] as string[]);
+    const files: { fullPath: string; size: number; mtimeMs: number }[] = [];
+
+    for (const name of entries) {
+      if (!name.endsWith(".mp3")) continue;
+      const fullPath = path.join(CACHE_DIR, name);
+      try {
+        const st = await fs.promises.stat(fullPath);
+        if (!st.isFile()) continue;
+        if (now - st.mtimeMs > MAX_DISK_FILE_AGE_MS) {
+          await fs.promises.unlink(fullPath).catch(() => {});
+          continue;
+        }
+        files.push({ fullPath, size: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+        // Ignore transient race condition
+      }
+    }
+
+    let totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (files.length > MAX_DISK_CACHE_FILES || totalBytes > MAX_DISK_CACHE_BYTES) {
+      // Delete oldest-modified files first
+      files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      let remainingCount = files.length;
+      for (const f of files) {
+        if (remainingCount <= MAX_DISK_CACHE_FILES && totalBytes <= MAX_DISK_CACHE_BYTES) {
+          break;
+        }
+        await fs.promises.unlink(f.fullPath).catch(() => {});
+        remainingCount -= 1;
+        totalBytes -= f.size;
+      }
+    }
+  } catch (err: any) {
+    console.warn("[EdgeTTS] Disk cache prune warning:", err?.message || err);
+  } finally {
+    isPruningDisk = false;
+  }
+}
+
+// Run cleanup once shortly after startup and every 30 minutes (unref'd so clean shutdown is never blocked)
+void pruneEdgeTtsDiskCache(true);
+const diskPruneInterval = setInterval(() => {
+  void pruneEdgeTtsDiskCache(true);
+}, 30 * 60 * 1000);
+if (typeof diskPruneInterval.unref === "function") {
+  diskPruneInterval.unref();
+}
+
+export const MAX_TTS_TEXT_LENGTH = 2000;
+
+export const ALLOWED_EDGE_VOICES = new Set<string>([
+  "en-US-ChristopherNeural",
+  "en-US-GuyNeural",
+  "en-US-JennyNeural",
+  "en-US-AriaNeural",
+  "en-GB-SoniaNeural",
+  "zh-CN-XiaoxiaoNeural",
+  "zh-CN-YunyangNeural",
+  "th-TH-NiwatNeural",
+  "th-TH-PremwadeeNeural",
+  "ja-JP-NanamiNeural",
+  "ko-KR-SunHiNeural",
+  "fr-FR-DeniseNeural",
+  "es-ES-ElviraNeural",
+  "de-DE-KatjaNeural",
+  "it-IT-ElsaNeural",
+  "ru-RU-SvetlanaNeural",
+  "ar-SA-ZariyahNeural",
+  "hi-IN-SwaraNeural",
+  "pt-BR-FranciscaNeural",
+  "vi-VN-HoaiMyNeural",
+]);
+
+export function sanitizeEdgeVoice(
+  rawVoice: unknown,
+  fallbackVoice: string = "en-US-ChristopherNeural"
+): string {
+  const safeFallback = ALLOWED_EDGE_VOICES.has(fallbackVoice)
+    ? fallbackVoice
+    : "en-US-ChristopherNeural";
+  if (typeof rawVoice !== "string") return safeFallback;
+  const trimmed = rawVoice.trim();
+  if (ALLOWED_EDGE_VOICES.has(trimmed)) {
+    return trimmed;
+  }
+  return safeFallback;
+}
+
+export function sanitizeEdgeRate(rawRate: unknown): string {
+  if (typeof rawRate !== "string") return "+0%";
+  const trimmed = rawRate.trim().toLowerCase();
+  if (!trimmed || trimmed === "default" || trimmed === "0" || trimmed === "0%") {
+    return "+0%";
+  }
+  const match = /^([+-]?)(\d{1,3})%$/.exec(trimmed);
+  if (!match) return "+0%";
+  const sign = match[1] === "-" ? -1 : 1;
+  const num = parseInt(match[2], 10);
+  if (!Number.isFinite(num)) return "+0%";
+  const clamped = Math.max(-50, Math.min(100, sign * num));
+  return `${clamped >= 0 ? "+" : ""}${clamped}%`;
+}
+
+export function escapeXmlForSsml(rawText: string): string {
+  // Strip illegal XML 1.0 control characters before escaping entities
+  return rawText
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
 
 function getCacheKey(text: string, voice: string, rate: string): string {
   return crypto.createHash("md5").update(`${voice}:${rate}:${text}`).digest("hex");
@@ -328,16 +466,19 @@ export async function synthesizeEdgeTTS(
   voice: string = "th-TH-NiwatNeural",
   rate: string = "+0%"
 ): Promise<Buffer> {
-  const cleanText = text.trim();
+  const cleanText = String(text || "").trim().slice(0, MAX_TTS_TEXT_LENGTH);
   if (!cleanText) {
     return Buffer.alloc(0);
   }
 
-  const cacheKey = getCacheKey(cleanText, voice, rate);
+  const safeVoice = sanitizeEdgeVoice(voice, "th-TH-NiwatNeural");
+  const safeRate = sanitizeEdgeRate(rate);
+  const cacheKey = getCacheKey(cleanText, safeVoice, safeRate);
 
-  // 1. Check memory cache
-  if (memoryCache.has(cacheKey)) {
-    return memoryCache.get(cacheKey)!;
+  // 1. Check bounded LRU/TTL memory cache
+  const cachedMem = memoryCache.get(cacheKey);
+  if (cachedMem) {
+    return cachedMem;
   }
 
   // 2. Check disk cache
@@ -384,16 +525,13 @@ export async function synthesizeEdgeTTS(
         `X-Timestamp:${dateStr}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n`
       );
 
-      const escaped = cleanText
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-      const parts = voice.split("-");
-      const voiceShort = parts.length >= 2 ? `${parts[0]}-${parts[1]}` : "th-TH";
-      const voiceName = parts.length >= 3 ? parts.slice(2).join("-") : "NiwatNeural";
+      const escaped = escapeXmlForSsml(cleanText);
+      const parts = safeVoice.split("-");
+      const voiceShort = `${parts[0]}-${parts[1]}`;
+      const voiceName = parts.slice(2).join("-");
       const fullVoiceName = `Microsoft Server Speech Text to Speech Voice (${voiceShort}, ${voiceName})`;
 
-      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${voiceShort}'><voice name='${fullVoiceName}'><prosody pitch='+0Hz' rate='${rate}' volume='+0%'>${escaped}</prosody></voice></speak>`;
+      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${voiceShort}'><voice name='${fullVoiceName}'><prosody pitch='+0Hz' rate='${safeRate}' volume='+0%'>${escaped}</prosody></voice></speak>`;
       const reqId = crypto.randomBytes(16).toString("hex").toLowerCase();
       ws.send(
         `X-RequestId:${reqId}\r\nX-Timestamp:${dateStr}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n${ssml}`
@@ -444,12 +582,12 @@ export async function synthesizeEdgeTTS(
 
   if (buffer && buffer.length > 0) {
     memoryCache.set(cacheKey, buffer);
-    if (memoryCache.size > 2000) {
-      const first = memoryCache.keys().next().value;
-      if (first) memoryCache.delete(first);
-    }
     fs.writeFile(diskPath, buffer, (err) => {
-      if (err) console.warn("[EdgeTTS] Failed to write cache:", err.message);
+      if (err) {
+        console.warn("[EdgeTTS] Failed to write cache:", err.message);
+      } else {
+        void pruneEdgeTtsDiskCache(false);
+      }
     });
   }
 

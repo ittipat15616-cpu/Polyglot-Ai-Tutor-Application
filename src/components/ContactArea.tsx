@@ -26,7 +26,8 @@ export default function ContactArea() {
         <div className="p-6 md:p-8 flex flex-col gap-4">
           
           {/* 1. Phone */}
-          <a 
+          <a
+            id="tutorial-contact-phone"
             href="tel:0955408459" 
             className="flex items-center gap-5 p-5 rounded-2xl bg-gray-50 hover:bg-indigo-50 border border-gray-100 hover:border-indigo-200 transition-all group"
           >
@@ -43,7 +44,8 @@ export default function ContactArea() {
           </a>
 
           {/* 2. Email */}
-          <a 
+          <a
+            id="tutorial-contact-email"
             href="mailto:ittipat15616@gmail.com" 
             className="flex items-center gap-5 p-5 rounded-2xl bg-gray-50 hover:bg-purple-50 border border-gray-100 hover:border-purple-200 transition-all group"
           >
@@ -60,7 +62,8 @@ export default function ContactArea() {
           </a>
 
           {/* 3. LINE */}
-          <button 
+          <button
+            id="tutorial-contact-line"
             onClick={() => setShowQR(true)}
             className="flex items-center text-left gap-5 p-5 rounded-2xl bg-gray-50 hover:bg-green-50 border border-gray-100 hover:border-green-200 transition-all group w-full"
           >

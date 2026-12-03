@@ -11,6 +11,7 @@ import LaserCannonGame from './games/LaserCannonGame';
 import { loadGameStageStars, saveGameStageStars, StageStarRecord } from '../services/userPersistence';
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
+import { emitTutorialContext } from '../utils/tutorialContext';
 
 interface VocabGamesAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -50,6 +51,11 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
     setSelectedSubLevel(activeLang === 'CN' ? 'HSK1' : 'A1');
     setSelectedStage(null);
   }, [activeLang]);
+
+  // Report current sub-view to context-aware Tutorial controller
+  useEffect(() => {
+    emitTutorialContext('vocab_games', activeGame === 'NONE' ? 'lobby' : 'stage_map');
+  }, [activeGame, selectedStage]);
 
   // Level options
   const subLevelOptions = activeLang === 'CN'
@@ -141,6 +147,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-800">
           <div className="flex items-center gap-3">
             <button
+              id="tutorial-game-back-btn"
               onClick={() => setActiveGame('NONE')}
               className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl transition-colors border border-slate-700 flex items-center gap-2 text-sm font-medium"
             >
@@ -155,7 +162,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
           </div>
 
           {/* Sub-Level Tab Filter */}
-          <div className="flex items-center gap-1.5 bg-slate-800/90 p-1.5 rounded-2xl border border-slate-700 overflow-x-auto custom-scrollbar">
+          <div id="tutorial-game-sublevel-tabs" className="flex items-center gap-1.5 bg-slate-800/90 p-1.5 rounded-2xl border border-slate-700 overflow-x-auto custom-scrollbar">
             {subLevelOptions.map((lvl) => (
               <button
                 key={lvl}
@@ -173,7 +180,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
         </div>
 
         {/* Level Stats Summary Banner */}
-        <div className="my-6 p-4 bg-slate-800/50 border border-slate-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div id="tutorial-game-stage-stats" className="my-6 p-4 bg-slate-800/50 border border-slate-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-slate-300">
             <Layers size={18} className="text-amber-400" />
             <span>
@@ -191,7 +198,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
         </div>
 
         {/* STAGE GRID MAP */}
-        <div className="py-2">
+        <div id="tutorial-game-stage-grid" className="py-2">
           {calculatedStages.length === 0 ? (
             <div className="text-center py-16 text-slate-500">
               ไม่พบคำศัพท์ในระดับนี้ กรุณาเลือกระดับอื่น
@@ -253,7 +260,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
   return (
     <div className="w-full max-w-6xl mx-auto p-4 sm:p-6 bg-slate-900 text-white rounded-3xl shadow-2xl border border-slate-800">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+      <div id="tutorial-vocab-games-header" className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
         <div>
           <div className="flex items-center gap-2.5">
             <div className="p-2.5 bg-amber-500/20 text-amber-400 rounded-2xl border border-amber-500/30">
@@ -284,7 +291,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div id="tutorial-game-cards" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {/* GAME 1: MATCH MASTER */}
           <div className="group bg-gradient-to-b from-slate-800/90 to-slate-900 border border-slate-700/80 hover:border-amber-500/80 p-6 rounded-3xl transition-all shadow-lg hover:shadow-amber-500/10 flex flex-col justify-between relative overflow-hidden">
             <div className="absolute top-0 right-0 w-24 h-24 bg-amber-500/10 rounded-bl-full pointer-events-none" />
@@ -301,6 +308,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
               </p>
             </div>
             <button
+              id="tutorial-game-card-match"
               onClick={() => handleSelectGame('MATCH')}
               className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold py-3 rounded-2xl transition-all flex items-center justify-center gap-2 text-sm shadow-md"
             >

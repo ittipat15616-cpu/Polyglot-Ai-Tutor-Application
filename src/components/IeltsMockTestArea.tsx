@@ -10,7 +10,7 @@ import { gradeIeltsExam, IeltsGradeResult } from '../utils/ieltsGrading';
 import { gradeWritingTask, gradeSpeaking, AiGradingResult } from '../utils/AiGradingService';
 import { saveMockTestResult } from '../services/userPersistence';
 import { logMistakesBatch } from '../services/mistakeService';
-import { deductCredit } from '../services/subscriptionService';
+import { applyServerSubscriptionSnapshot, deductCredit, loadUserSubscription } from '../services/subscriptionService';
 import { auth } from '../firebase';
 import { openLoginModal } from '../services/authHeaders';
 import {
@@ -221,6 +221,13 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
       if (shouldTryByok) {
         await consumeByokFreeQuota('mock_test');
         setByokQuota(getByokQuotaStatus('mock_test'));
+      } else if (isAiSkill) {
+        const serverSub = (finalResult as any)?.subscription;
+        if (serverSub) {
+          applyServerSubscriptionSnapshot(serverSub);
+        } else {
+          void loadUserSubscription(true);
+        }
       }
       setUsedByokInResult(shouldTryByok);
 
@@ -262,6 +269,13 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
       }
     } catch (err: any) {
       console.error(err);
+      if (isAiSkill && !shouldTryByok) {
+        void loadUserSubscription(true);
+      }
+      if (err?.status === 402 || err?.insufficientCredits) {
+        setFallbackModal({ open: true, reason: 'insufficient_credits' });
+        return;
+      }
       if (err?.authRequired || (err?.status === 401 && !err?.byokInvalidKey)) {
         setNeedsLogin(true);
         setErrorMessage(err?.message || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนให้ AI ตรวจข้อสอบครับ');

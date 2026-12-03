@@ -15,6 +15,7 @@ import {
   previewNextIntervalDays,
   reviewWordWithSrs,
 } from '../../services/wordbookService';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 
 interface SrsReviewDeckProps {
   entries: WordbookEntry[];
@@ -73,26 +74,28 @@ export const SrsReviewDeck: React.FC<SrsReviewDeckProps> = ({
       if (!text.trim()) return;
       stopAudio();
       setSpeakingTarget(target);
-      try {
-        const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
-        const res = await fetch('/api/synthesize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.audio) {
-            const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
-            audioRef.current = audio;
-            audio.onended = () => setSpeakingTarget(null);
-            audio.onerror = () => setSpeakingTarget(null);
-            await audio.play();
-            return;
+      if (isUserSignedIn()) {
+        try {
+          const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
+          const res = await fetch('/api/synthesize', {
+            method: 'POST',
+            headers: await getFirebaseAuthHeaders(),
+            body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.audio) {
+              const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+              audioRef.current = audio;
+              audio.onended = () => setSpeakingTarget(null);
+              audio.onerror = () => setSpeakingTarget(null);
+              await audio.play();
+              return;
+            }
           }
+        } catch {
+          // Fall through to browser speech synthesis
         }
-      } catch {
-        // Fall through to browser speech synthesis
       }
       try {
         const utter = new SpeechSynthesisUtterance(text);

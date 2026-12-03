@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Download, Share, PlusSquare, X, Smartphone } from 'lucide-react';
+import { showAlert } from './AppDialogProvider';
 
 interface InstallPromptModalProps {
   isOpen: boolean;
@@ -20,7 +21,11 @@ export function InstallPromptModal({ isOpen, onClose, deferredPrompt }: InstallP
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) {
-      alert('แอปนี้ถูกติดตั้งแล้ว หรือเบราว์เซอร์ของคุณอาจไม่รองรับการติดตั้งผ่านปุ่มนี้');
+      await showAlert({
+        title: 'ติดตั้งแอปลงเครื่อง',
+        message: 'แอปนี้ถูกติดตั้งแล้ว หรือเบราว์เซอร์ของคุณอาจไม่รองรับการติดตั้งผ่านปุ่มนี้',
+        tone: 'info',
+      });
       return;
     }
     deferredPrompt.prompt();

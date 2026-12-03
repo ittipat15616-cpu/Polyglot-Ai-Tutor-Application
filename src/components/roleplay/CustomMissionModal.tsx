@@ -110,7 +110,14 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
         }),
       });
       const json = await resp.json().catch(() => ({}));
+      if (resp.status === 402 || json?.insufficientCredits) {
+        void loadUserSubscription(true);
+        setIsGenerating(false);
+        setFallbackReason('insufficient_credits');
+        return;
+      }
       if (resp.status === 401 || json?.authRequired) {
+        if (mode === 'credits') void loadUserSubscription(true);
         setNeedsLogin(true);
         throw new Error(json?.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI สร้างด่านจำลองสถานการณ์ครับ');
       }
@@ -120,16 +127,20 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
         return;
       }
       if (!resp.ok || !json?.mission) {
+        if (mode === 'credits') void loadUserSubscription(true);
         throw new Error(json?.error || 'ไม่สามารถสร้างด่านจำลองได้ในขณะนี้');
       }
 
       if (mode === 'byok') {
         await consumeByokFreeQuota('roleplay_custom');
         setQuotaStatus(getByokQuotaStatus('roleplay_custom'));
+      } else {
+        void loadUserSubscription(true);
       }
 
       onMissionGenerated(json.mission as RoleplayMission);
     } catch (err: any) {
+      if (mode === 'credits') void loadUserSubscription(true);
       setError(err?.message || 'เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้งครับ');
     } finally {
       setIsGenerating(false);

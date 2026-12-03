@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  History,
   Loader2,
   Play,
   Plus,
@@ -16,6 +17,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 import {
   formatNextReviewLabel,
   getCachedWordbookEntries,
@@ -31,7 +33,10 @@ import { WordbookEntry, WordbookSource } from '../../types/wordbook';
 import SrsReviewDeck from './SrsReviewDeck';
 import ProgressDashboardView from './ProgressDashboardView';
 import MistakeNotebookView from './MistakeNotebookView';
+import CallHistoryView from './CallHistoryView';
 import { getActiveMistakeCount, syncMistakesWithFirestore } from '../../services/mistakeService';
+import { getCallHistoryCount, syncCallHistoryWithFirestore } from '../../services/callHistoryService';
+import { emitTutorialContext } from '../../utils/tutorialContext';
 
 interface StudyHubAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -40,7 +45,7 @@ interface StudyHubAreaProps {
   onAskAI?: (word: string) => void;
 }
 
-type HubSection = 'progress' | 'wordbook' | 'mistakes';
+type HubSection = 'progress' | 'wordbook' | 'mistakes' | 'call_history';
 type StatusFilter = 'all' | 'due' | 'learning' | 'mastered';
 type SourceFilter = 'all' | WordbookSource;
 
@@ -78,6 +83,7 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
   const [activeMistakeCount, setActiveMistakeCount] = useState<number>(() =>
     getActiveMistakeCount(lang)
   );
+  const [callHistoryCount, setCallHistoryCount] = useState<number>(() => getCallHistoryCount());
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -116,9 +122,16 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
     refreshMistakes();
     syncMistakesWithFirestore().then(() => refreshMistakes());
     window.addEventListener('mistakes_updated', refreshMistakes);
+
+    const refreshCalls = () => setCallHistoryCount(getCallHistoryCount());
+    refreshCalls();
+    syncCallHistoryWithFirestore().then(() => refreshCalls());
+    window.addEventListener('ai_call_history_updated', refreshCalls);
+
     return () => {
       window.removeEventListener('wordbook_updated', refresh);
       window.removeEventListener('mistakes_updated', refreshMistakes);
+      window.removeEventListener('ai_call_history_updated', refreshCalls);
     };
   }, [lang]);
 
@@ -129,6 +142,10 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
     setSourceFilter('all');
     setSearchQuery('');
   }, [lang]);
+
+  useEffect(() => {
+    emitTutorialContext('study_hub', hubSection);
+  }, [hubSection]);
 
   useEffect(() => {
     return () => {
@@ -158,25 +175,27 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
     }
 
     setSpeakingId(entry.id);
-    try {
-      const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
-      const res = await fetch('/api/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: entry.word, lang: isChinese ? 'CN' : 'EN', voice }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.audio) {
-          const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
-          audioRef.current = audio;
-          audio.onended = () => setSpeakingId(null);
-          audio.onerror = () => setSpeakingId(null);
-          await audio.play();
-          return;
+    if (isUserSignedIn()) {
+      try {
+        const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
+        const res = await fetch('/api/synthesize', {
+          method: 'POST',
+          headers: await getFirebaseAuthHeaders(),
+          body: JSON.stringify({ text: entry.word, lang: isChinese ? 'CN' : 'EN', voice }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.audio) {
+            const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+            audioRef.current = audio;
+            audio.onended = () => setSpeakingId(null);
+            audio.onerror = () => setSpeakingId(null);
+            await audio.play();
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     try {
       const utter = new SpeechSynthesisUtterance(entry.word);
       utter.lang = isChinese ? 'zh-CN' : 'en-US';
@@ -353,7 +372,10 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
           <span>ศูนย์รวมพัฒนาการและสมุดเรียนส่วนตัว</span>
         </div>
 
-        <div className="inline-flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200/80 self-start sm:self-auto">
+        <div
+          id="tutorial-studyhub-tabs"
+          className="inline-flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200/80 self-start sm:self-auto max-w-full overflow-x-auto"
+        >
           <button
             type="button"
             onClick={() => setHubSection('progress')}
@@ -402,6 +424,24 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setHubSection('call_history')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+              hubSection === 'call_history'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <History size={14} className={hubSection === 'call_history' ? (isChinese ? 'text-rose-600' : 'text-indigo-600') : ''} />
+            <span>ประวัติการคอล AI</span>
+            {callHistoryCount > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold tabular-nums">
+                {callHistoryCount}
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
@@ -422,6 +462,8 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
           onNavigateTab={onNavigateTab}
           onAskAI={onAskAI}
         />
+      ) : hubSection === 'call_history' ? (
+        <CallHistoryView onNavigateTab={onNavigateTab} />
       ) : (
         <>
           {/* Top Header */}
@@ -444,7 +486,7 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
               </p>
             </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div id="tutorial-wordbook-actions" className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={openAddModal}
@@ -481,7 +523,7 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
       </div>
 
       {/* Single-Elevation Summary Metrics Bar */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div id="tutorial-wordbook-metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-2xl border border-slate-200 p-4">
           <div className="text-xs font-semibold text-slate-500">ถึงกำหนดทบทวนวันนี้</div>
           <div
@@ -585,7 +627,10 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
       ) : (
         <div className="space-y-4">
           {/* Search & Filter Toolbar */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+          <div
+            id="tutorial-wordbook-toolbar"
+            className="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between"
+          >
             <div className="relative flex-1 min-w-0">
               <Search
                 size={15}

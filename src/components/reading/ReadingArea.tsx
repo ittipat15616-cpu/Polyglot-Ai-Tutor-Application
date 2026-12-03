@@ -30,6 +30,7 @@ import {
 } from '../../services/readingService';
 import ReadingReaderView from './ReadingReaderView';
 import CustomArticleModal from './CustomArticleModal';
+import { emitTutorialContext } from '../../utils/tutorialContext';
 
 interface ReadingAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -95,6 +96,10 @@ export default function ReadingArea({ activeLang, onAskAI }: ReadingAreaProps) {
       window.removeEventListener('reading_updated', onReadingUpdated);
     };
   }, [lang]);
+
+  useEffect(() => {
+    emitTutorialContext('reading', activeStory ? 'reader' : 'library');
+  }, [activeStory]);
 
   const allStoriesForLang = useMemo(
     () => [...customStories, ...curatedStories],
@@ -196,6 +201,7 @@ export default function ReadingArea({ activeLang, onAskAI }: ReadingAreaProps) {
           </div>
 
           <button
+            id="tutorial-reading-custom-btn"
             type="button"
             onClick={() => setShowCustomModal(true)}
             className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white shadow-xs transition-all shrink-0 cursor-pointer ${
@@ -239,7 +245,10 @@ export default function ReadingArea({ activeLang, onAskAI }: ReadingAreaProps) {
       </div>
 
       {/* Level Selector Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+      <div
+        id="tutorial-reading-levels"
+        className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+      >
         <button
           type="button"
           onClick={() => setSelectedLevel('ALL')}
@@ -290,7 +299,10 @@ export default function ReadingArea({ activeLang, onAskAI }: ReadingAreaProps) {
       </div>
 
       {/* Search + Category + Status Filter Row */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 flex flex-col gap-3">
+      <div
+        id="tutorial-reading-filters"
+        className="bg-white rounded-2xl border border-slate-200/90 p-4 flex flex-col gap-3"
+      >
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search
@@ -395,7 +407,10 @@ export default function ReadingArea({ activeLang, onAskAI }: ReadingAreaProps) {
               </button>
             )}
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div
+            id="tutorial-reading-story-grid"
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+          >
             {visibleStories.map((story) => {
             const prog = progressMap[story.id];
             const isDone = Boolean(prog?.completed);

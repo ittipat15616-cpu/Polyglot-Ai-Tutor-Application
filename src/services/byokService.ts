@@ -1,6 +1,6 @@
 import { SubscriptionTier } from '../types/subscription';
 import { auth, db } from '../firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteField } from 'firebase/firestore';
 import { getFirebaseAuthHeaders } from './authHeaders';
 
 const LEGACY_STORAGE_KEY = 'byok_gemini_api_key';
@@ -66,7 +66,8 @@ export interface ByokRates {
   audioCallSecondsPerCredit: number; // 0 means unlimited
   videoCallSecondsPerCredit: number; // 0 means unlimited
   isCallUnlimited: boolean;
-  docUploadCreditCost: number; // 0 for free, 1 for 1 credit, etc.
+  docUploadCreditCost: number; // 0 for free, 1 for 1 credit
+  docUploadEveryN: number; // 0 = free, 1 = every upload, 3 = every 3 uploads (cumulative)
   label: string;
 }
 
@@ -171,8 +172,41 @@ function saveLocalUsage(usage: ByokDailyUsage, uid: string) {
 }
 
 /**
- * Sync BYOK daily usage across devices via Firestore users/{uid}/settings/byok_daily_usage.
- * Takes max(local, remote) within the same Pacific period to prevent cross-device drift.
+ * Apply authoritative BYOK daily usage returned by server AI endpoints or /api/billing/byok-usage.
+ */
+export function applyServerByokUsageSnapshot(
+  serverUsage: Partial<ByokDailyUsage>,
+  userId?: string
+): ByokDailyUsage {
+  const todayKey = getPacificPeriodKey();
+  const uid = userId || auth.currentUser?.uid;
+  if (!uid) return createEmptyUsage(todayKey);
+
+  const normalized: ByokDailyUsage =
+    serverUsage?.periodKey === todayKey
+      ? {
+          periodKey: todayKey,
+          vocab_exam: Math.max(0, Math.floor(Number(serverUsage.vocab_exam) || 0)),
+          mock_test: Math.max(0, Math.floor(Number(serverUsage.mock_test) || 0)),
+          karaoke_translate: Math.max(0, Math.floor(Number(serverUsage.karaoke_translate) || 0)),
+          karaoke_explain: Math.max(0, Math.floor(Number(serverUsage.karaoke_explain) || 0)),
+          video_subtitle: Math.max(0, Math.floor(Number(serverUsage.video_subtitle) || 0)),
+          reading_analyze: Math.max(0, Math.floor(Number(serverUsage.reading_analyze) || 0)),
+          roleplay_custom: Math.max(0, Math.floor(Number(serverUsage.roleplay_custom) || 0)),
+          roleplay_report: Math.max(0, Math.floor(Number(serverUsage.roleplay_report) || 0)),
+          shadowing_analyze: Math.max(0, Math.floor(Number(serverUsage.shadowing_analyze) || 0)),
+          translate_ai: Math.max(0, Math.floor(Number(serverUsage.translate_ai) || 0)),
+          updatedAt: Number(serverUsage.updatedAt) || Date.now(),
+        }
+      : createEmptyUsage(todayKey);
+
+  saveLocalUsage(normalized, uid);
+  return normalized;
+}
+
+/**
+ * Sync BYOK daily usage from server-authoritative GET /api/billing/byok-usage,
+ * with graceful read-only Firestore fallback if offline.
  */
 export async function syncByokDailyUsageWithFirestore(userId?: string): Promise<ByokDailyUsage> {
   const todayKey = getPacificPeriodKey();
@@ -180,30 +214,32 @@ export async function syncByokDailyUsageWithFirestore(userId?: string): Promise<
   if (!uid) return createEmptyUsage(todayKey);
 
   const localUsage = getByokDailyUsage(uid);
-  if (!db) return localUsage;
 
+  // 1. Primary Authoritative Path: GET /api/billing/byok-usage
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/billing/byok-usage', { method: 'GET', headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.usage) {
+          return applyServerByokUsageSnapshot(data.usage as Partial<ByokDailyUsage>, uid);
+        }
+      }
+    } catch (apiErr) {
+      console.warn('Could not sync BYOK daily usage from /api/billing/byok-usage:', apiErr);
+    }
+  }
+
+  // 2. Offline Read-Only Firestore fallback (never writes from client)
+  if (!db) return localUsage;
   try {
     const ref = doc(db, 'users', uid, 'settings', 'byok_daily_usage');
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data() as Partial<ByokDailyUsage>;
       if (data.periodKey === todayKey) {
-        const merged: ByokDailyUsage = {
-          periodKey: todayKey,
-          vocab_exam: Math.max(localUsage.vocab_exam, Number(data.vocab_exam) || 0),
-          mock_test: Math.max(localUsage.mock_test, Number(data.mock_test) || 0),
-          karaoke_translate: Math.max(localUsage.karaoke_translate, Number(data.karaoke_translate) || 0),
-          karaoke_explain: Math.max(localUsage.karaoke_explain, Number(data.karaoke_explain) || 0),
-          video_subtitle: Math.max(localUsage.video_subtitle, Number(data.video_subtitle) || 0),
-          reading_analyze: Math.max(localUsage.reading_analyze, Number(data.reading_analyze) || 0),
-          roleplay_custom: Math.max(localUsage.roleplay_custom, Number(data.roleplay_custom) || 0),
-          roleplay_report: Math.max(localUsage.roleplay_report, Number(data.roleplay_report) || 0),
-          shadowing_analyze: Math.max(localUsage.shadowing_analyze, Number(data.shadowing_analyze) || 0),
-          translate_ai: Math.max(localUsage.translate_ai, Number(data.translate_ai) || 0),
-          updatedAt: Date.now(),
-        };
-        saveLocalUsage(merged, uid);
-        return merged;
+        return applyServerByokUsageSnapshot(data, uid);
       }
     }
     saveLocalUsage(localUsage, uid);
@@ -247,9 +283,8 @@ export function getByokQuotaStatus(feature: ByokQuotaFeature, uid?: string): Byo
 }
 
 /**
- * Consumes 1 unit of a BYOK daily free quota AFTER a successful AI call.
- * Immediately updates localStorage + dispatches byok_quota_updated so UI decrements without lag,
- * then syncs to Firestore in the same flow.
+ * Updates local BYOK daily quota UI cache after a successful AI call.
+ * Authoritative quota enforcement and Firestore writes happen atomically on the server (aiBillingGuard.ts).
  */
 export async function consumeByokFreeQuota(feature: ByokQuotaFeature): Promise<ByokDailyUsage> {
   const uid = auth.currentUser?.uid;
@@ -258,40 +293,20 @@ export async function consumeByokFreeQuota(feature: ByokQuotaFeature): Promise<B
     return createEmptyUsage(todayKey);
   }
 
-  // Merge latest remote count first (if reachable) so cross-device usage is respected
-  const baseline = await syncByokDailyUsageWithFirestore(uid).catch(() => getByokDailyUsage(uid));
   const localLatest = getByokDailyUsage(uid);
-  const currentUsed = Math.max(baseline[feature] || 0, localLatest[feature] || 0);
-
-  const updated: ByokDailyUsage = {
+  const optimistic: ByokDailyUsage = {
+    ...localLatest,
     periodKey: todayKey,
-    vocab_exam: Math.max(baseline.vocab_exam || 0, localLatest.vocab_exam || 0),
-    mock_test: Math.max(baseline.mock_test || 0, localLatest.mock_test || 0),
-    karaoke_translate: Math.max(baseline.karaoke_translate || 0, localLatest.karaoke_translate || 0),
-    karaoke_explain: Math.max(baseline.karaoke_explain || 0, localLatest.karaoke_explain || 0),
-    video_subtitle: Math.max(baseline.video_subtitle || 0, localLatest.video_subtitle || 0),
-    reading_analyze: Math.max(baseline.reading_analyze || 0, localLatest.reading_analyze || 0),
-    roleplay_custom: Math.max(baseline.roleplay_custom || 0, localLatest.roleplay_custom || 0),
-    roleplay_report: Math.max(baseline.roleplay_report || 0, localLatest.roleplay_report || 0),
-    shadowing_analyze: Math.max(baseline.shadowing_analyze || 0, localLatest.shadowing_analyze || 0),
-    translate_ai: Math.max(baseline.translate_ai || 0, localLatest.translate_ai || 0),
-    [feature]: Math.min(BYOK_DAILY_LIMITS[feature], currentUsed + 1),
+    [feature]: Math.min(BYOK_DAILY_LIMITS[feature], (localLatest[feature] || 0) + 1),
     updatedAt: Date.now(),
   };
 
-  // Persist locally & notify every mounted UI component immediately
-  saveLocalUsage(updated, uid);
+  // Immediate local update so UI decrements without lag
+  saveLocalUsage(optimistic, uid);
 
-  if (db) {
-    try {
-      const ref = doc(db, 'users', uid, 'settings', 'byok_daily_usage');
-      await setDoc(ref, updated, { merge: true });
-    } catch (err) {
-      console.warn('Failed to sync BYOK daily usage increment to Firestore:', err);
-    }
-  }
-
-  return updated;
+  // Pull authoritative server count in background so client never drifts from server
+  const authoritative = await syncByokDailyUsageWithFirestore(uid).catch(() => optimistic);
+  return authoritative;
 }
 
 /**
@@ -348,21 +363,21 @@ export async function setStoredByokKey(apiKey: string): Promise<void> {
     console.error('Failed to save BYOK key to localStorage', e);
   }
 
-  // Cloud Sync: Persist with user's Google account in Firestore
+  // Cloud Sync: Persist strictly in owner-only private document users/{uid}/settings/byok
+  // Never store duplicate plaintext copies on users/{uid} (which admins can read).
   if (db) {
     try {
       const byokRef = doc(db, 'users', user.uid, 'settings', 'byok');
       await setDoc(byokRef, {
         apiKey: cleanKey,
         updatedAt: Date.now(),
-        userEmail: user.email || ''
       }, { merge: true });
 
-      // Redundant backup directly under users/{uid}
+      // Scrub any legacy plaintext copy from root user profile document
       await setDoc(doc(db, 'users', user.uid), {
-        byokApiKey: cleanKey,
-        byokUpdatedAt: Date.now()
-      }, { merge: true });
+        byokApiKey: deleteField(),
+        byokUpdatedAt: deleteField(),
+      }, { merge: true }).catch(() => {});
     } catch (err) {
       console.error('Failed to sync BYOK key to Firestore', err);
     }
@@ -392,13 +407,14 @@ export async function removeStoredByokKey(): Promise<void> {
       const byokRef = doc(db, 'users', user.uid, 'settings', 'byok');
       await setDoc(byokRef, {
         apiKey: null,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
       }, { merge: true });
 
+      // Ensure legacy root-doc field is completely removed
       await setDoc(doc(db, 'users', user.uid), {
-        byokApiKey: null,
-        byokUpdatedAt: Date.now()
-      }, { merge: true });
+        byokApiKey: deleteField(),
+        byokUpdatedAt: deleteField(),
+      }, { merge: true }).catch(() => {});
     } catch (err) {
       console.error('Failed to clear BYOK key from Firestore', err);
     }
@@ -437,13 +453,21 @@ export async function syncByokKeyWithFirestore(userId?: string): Promise<string 
       }
     }
 
-    // Secondary lookup directly on user root document
+    // One-time migration from legacy root document field -> owner-only settings/byok, then scrub root doc
     if (!remoteKey && !explicitlyClearedInCloud) {
       const userDoc = await getDoc(doc(db, 'users', uid));
       if (userDoc.exists()) {
         const uData = userDoc.data();
         if (uData?.byokApiKey && typeof uData.byokApiKey === 'string' && uData.byokApiKey.trim().length > 10) {
           remoteKey = uData.byokApiKey.trim();
+          await setDoc(byokRef, {
+            apiKey: remoteKey,
+            updatedAt: Date.now(),
+          }, { merge: true }).catch(() => {});
+          await setDoc(doc(db, 'users', uid), {
+            byokApiKey: deleteField(),
+            byokUpdatedAt: deleteField(),
+          }, { merge: true }).catch(() => {});
         }
       }
     }
@@ -462,15 +486,10 @@ export async function syncByokKeyWithFirestore(userId?: string): Promise<string 
       window.dispatchEvent(new CustomEvent('byok_key_updated', { detail: { apiKey: null } }));
       return null;
     } else if (localKey) {
-      // Backfill local UID-scoped key to Google account
+      // Backfill local UID-scoped key strictly to owner-only settings/byok
       await setDoc(byokRef, {
         apiKey: localKey,
         updatedAt: Date.now(),
-        userEmail: auth.currentUser?.email || ''
-      }, { merge: true });
-      await setDoc(doc(db, 'users', uid), {
-        byokApiKey: localKey,
-        byokUpdatedAt: Date.now()
       }, { merge: true });
       window.dispatchEvent(new CustomEvent('byok_key_updated', { detail: { apiKey: localKey } }));
       return localKey;
@@ -527,14 +546,90 @@ export async function validateApiKeyWithServer(apiKey: string): Promise<{ valid:
 }
 
 /**
- * Get call and daily free quota benefits for BYOK users.
+ * Get tier-based BYOK live call & file/image upload rates (applies across all 4 live call modes:
+ * Free Talk 1-1, Roleplay, AI Duo Studio, AI Classroom 1-3 Teachers).
+ * - Regular Admin / TESTING (1-month trial) / PLUS (199 THB) / ULTRA / PRO / PREMIUM:
+ *     Call/Video 0 credits (Unlimited) + Image/File upload FREE
+ * - BASIC (129 THB):
+ *     Call/Video 1 credit / 5 min (300s) + Image/File upload FREE
+ * - STARTER (69 THB):
+ *     Call/Video 1 credit / 3 min (180s) + Image/File upload 1 credit every 3 uploads (cumulative per account)
+ * - FREE:
+ *     Call/Video 1 credit / 2 min (120s) + Image/File upload 1 credit per upload
  */
-export function getByokCallRates(_tier?: SubscriptionTier): ByokRates {
+export function getByokCallRates(
+  tier?: SubscriptionTier,
+  isRegularAdmin = false,
+  hasLifetimeByokUnlimited = false
+): ByokRates {
+  if (
+    isRegularAdmin ||
+    hasLifetimeByokUnlimited ||
+    tier === 'TESTING' ||
+    tier === 'PLUS' ||
+    tier === 'ULTRA' ||
+    tier === 'PRO' ||
+    tier === 'PREMIUM'
+  ) {
+    return {
+      audioCallSecondsPerCredit: 0,
+      videoCallSecondsPerCredit: 0,
+      isCallUnlimited: true,
+      docUploadCreditCost: 0,
+      docUploadEveryN: 0,
+      label: hasLifetimeByokUnlimited
+        ? 'BYOK ตลอดชีพ: คอล/วิดีโอ 0 เครดิต (ไม่อั้น) • ส่งรูป/ไฟล์ฟรี'
+        : 'BYOK: คอล/วิดีโอ 0 เครดิต (ไม่อั้น) • ส่งรูป/ไฟล์ฟรี',
+    };
+  }
+
+  if (tier === 'BASIC') {
+    return {
+      audioCallSecondsPerCredit: 300,
+      videoCallSecondsPerCredit: 300,
+      isCallUnlimited: false,
+      docUploadCreditCost: 0,
+      docUploadEveryN: 0,
+      label: 'BYOK: คอล/วิดีโอ 1 เครดิต / 5 นาที • ส่งรูป/ไฟล์ฟรี',
+    };
+  }
+
+  if (tier === 'STARTER') {
+    return {
+      audioCallSecondsPerCredit: 180,
+      videoCallSecondsPerCredit: 180,
+      isCallUnlimited: false,
+      docUploadCreditCost: 1,
+      docUploadEveryN: 3,
+      label: 'BYOK: คอล/วิดีโอ 1 เครดิต / 3 นาที • ส่งรูป/ไฟล์ครบ 3 ครั้งหัก 1 เครดิต',
+    };
+  }
+
+  // FREE (default)
   return {
-    audioCallSecondsPerCredit: 0,
-    videoCallSecondsPerCredit: 0,
-    isCallUnlimited: true,
-    docUploadCreditCost: 0,
-    label: 'คอล AI ฟรีไม่อั้น + แปลภาษา AI เจาะลึก 150 • สอบศัพท์ 10 • ฝึกพูดตามประโยค AI 100 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 10 • อธิบายคำเพลง 100 • บทความส่วนตัว 3 • สร้างด่าน Roleplay 30 • สรุปคะแนน Roleplay 100 • ใส่ซับ AI 1 คลิป/วัน'
+    audioCallSecondsPerCredit: 120,
+    videoCallSecondsPerCredit: 120,
+    isCallUnlimited: false,
+    docUploadCreditCost: 1,
+    docUploadEveryN: 1,
+    label: 'BYOK: คอล/วิดีโอ 1 เครดิต / 2 นาที • ส่งรูป/ไฟล์ 1 เครดิต/ครั้ง',
   };
 }
+
+export function formatByokCallRateShort(rates: ByokRates): string {
+  if (rates.isCallUnlimited) return 'BYOK ฟรีไม่อั้น (0 เครดิต)';
+  const mins = Math.max(1, Math.round(rates.audioCallSecondsPerCredit / 60));
+  return `BYOK: 1 เครดิต / ${mins} นาที`;
+}
+
+export function formatByokUploadRateShort(rates: ByokRates, currentUploadCount = 0): string {
+  if (rates.docUploadCreditCost <= 0 || rates.docUploadEveryN === 0) {
+    return 'อัปโหลดรูป/ไฟล์ฟรี';
+  }
+  if (rates.docUploadEveryN > 1) {
+    const used = Math.max(0, Math.floor(currentUploadCount)) % rates.docUploadEveryN;
+    return `อัปโหลดรูป/ไฟล์ทุก ${rates.docUploadEveryN} ครั้งหัก 1 เครดิต (${used}/${rates.docUploadEveryN})`;
+  }
+  return 'อัปโหลดรูป/ไฟล์ 1 เครดิต/ครั้ง';
+}
+

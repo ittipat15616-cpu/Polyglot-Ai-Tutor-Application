@@ -235,7 +235,15 @@ export async function analyzeCustomArticleWithAI(params: {
   lang: ReadingLang;
   title?: string;
   byokKey?: string | null;
-}): Promise<{ story?: ReadingStory; error?: string; isQuota429?: boolean; byokInvalidKey?: boolean; authRequired?: boolean }> {
+}): Promise<{
+  story?: ReadingStory;
+  error?: string;
+  isQuota429?: boolean;
+  byokInvalidKey?: boolean;
+  authRequired?: boolean;
+  subscription?: any;
+  byokUsage?: any;
+}> {
   const res = await fetch('/api/reading/analyze', {
     method: 'POST',
     headers: await getFirebaseAuthHeaders(),
@@ -258,8 +266,18 @@ export async function analyzeCustomArticleWithAI(params: {
       errText.includes('429') ||
       errText.toLowerCase().includes('quota') ||
       errText.toLowerCase().includes('resource_exhausted');
-    return { error: errText, isQuota429: is429, byokInvalidKey, authRequired };
+    return {
+      error: errText,
+      isQuota429: is429,
+      byokInvalidKey,
+      authRequired,
+      subscription: data?.subscription,
+    };
   }
 
-  return { story: data.story as ReadingStory };
+  return {
+    story: data.story as ReadingStory,
+    subscription: data?.subscription,
+    byokUsage: data?.byokUsage,
+  };
 }

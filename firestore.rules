@@ -1,38 +1,349 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 1. Global Safety Net
+    // 1. Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
-    // Helpers
-    function isSignedIn() { return request.auth != null; }
-    function isOwner(userId) { return request.auth.uid == userId; }
-    function isAdmin() { return request.auth != null && 'email' in request.auth.token && (request.auth.token.email == 'ittipat15616@gmail.com' || request.auth.token.email == 'weeranan172550@gmail.com' || request.auth.token.email == 'nongrily@gmail.com' || request.auth.token.email == 'mimi.benyapa@gmail.com' || request.auth.token.email == 'tpimlapat69@gmail.com'); }
-    function isValidId(id) { return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
-    function incoming() { return request.resource.data; }
-    function existing() { return resource.data; }
-    
-    // Validation Blueprints
-    function isValidUserProgress(data, userId) {
-      return data.keys().hasAll(['userId']) 
-        && data.userId == userId
-        && data.userId == request.auth.uid
-        && (!('completedLessons' in data) || (data.completedLessons is list && data.completedLessons.size() <= 1000));
+
+    // 2. Identity & Primitives
+    function isSignedIn() {
+      return request.auth != null;
     }
+    function isVerifiedUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isAdmin() {
+      return isVerifiedUser()
+        && 'email' in request.auth.token
+        && (
+          request.auth.token.email == 'ittipat15616@gmail.com'
+          || request.auth.token.email == 'weeranan172550@gmail.com'
+          || request.auth.token.email == 'nongrily@gmail.com'
+          || request.auth.token.email == 'mimi.benyapa@gmail.com'
+          || request.auth.token.email == 'tpimlapat69@gmail.com'
+        );
+    }
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidFlexId(id) {
+      return id is string && id.size() > 0 && id.size() <= 160 && !id.matches('.*[/\\\\].*');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Validation Blueprints (Anti-Update-Gap & Strict Schema Guards)
+    function isValidUserProfileCreate(data, userId) {
+      return data.keys().hasAll(['uid'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'lastLoginAt', 'currentSessionId'
+        ])
+        && data.uid is string && data.uid == userId
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 600))
+        && (!('lastLoginAt' in data) || data.lastLoginAt is number)
+        && (!('currentSessionId' in data) || (data.currentSessionId is string && data.currentSessionId.size() <= 128));
+    }
+
+    function isValidUserProfileUpdate(data, userId) {
+      return data.keys().hasAll(['uid'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'lastLoginAt', 'currentSessionId',
+          'byokApiKey', 'byokUpdatedAt'
+        ])
+        && data.uid is string && data.uid == userId
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 600))
+        && (!('lastLoginAt' in data) || data.lastLoginAt is number)
+        && (!('currentSessionId' in data) || (data.currentSessionId is string && data.currentSessionId.size() <= 128));
+    }
+
+    function isValidByokSecret(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly(['apiKey', 'updatedAt'])
+        && data.updatedAt is number
+        && (
+          !('apiKey' in data)
+          || data.apiKey == null
+          || (data.apiKey is string && data.apiKey.size() >= 15 && data.apiKey.size() <= 256)
+        );
+    }
+
+    function isValidUserProgress(data, userId) {
+      return data.keys().hasAll(['userId'])
+        && data.keys().hasOnly(['userId', 'completedLessons', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && data.userId == request.auth.uid
+        && (!('completedLessons' in data) || (data.completedLessons is list && data.completedLessons.size() <= 1000))
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
     function isValidChatSession(data) {
       return data.keys().hasAll(['id', 'title', 'messages', 'lang', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
+        && data.keys().hasOnly(['id', 'title', 'messages', 'lang', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
         && data.title is string && data.title.size() <= 200
         && data.messages is list && data.messages.size() <= 200
         && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
-        && data.createdAt is number;
-    }
-    function isValidUserMemory(data) {
-      return data.keys().hasAll(['memories'])
-        && data.memories is list && data.memories.size() <= 50
+        && data.createdAt is number
         && (!('updatedAt' in data) || data.updatedAt is number);
     }
+
+    function isValidUserMemory(data) {
+      return data.keys().hasAll(['memories'])
+        && data.keys().hasOnly(['memories', 'updatedAt'])
+        && data.memories is list && data.memories.size() <= 100
+        && (data.memories.size() == 0 || (data.memories[0] is string && data.memories[0].size() <= 500))
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidLiveHistory(data) {
+      return data.keys().hasAll(['lang', 'dialogue', 'updatedAt'])
+        && data.keys().hasOnly(['lang', 'dialogue', 'updatedAt'])
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN' || data.lang == 'TH')
+        && data.dialogue is list && data.dialogue.size() <= 150
+        && data.updatedAt is number;
+    }
+
+    function isValidLearningPlan(data) {
+      return data.keys().hasAll(['plan', 'updatedAt'])
+        && data.keys().hasOnly(['plan', 'updatedAt'])
+        && data.plan is string && data.plan.size() <= 200000
+        && data.updatedAt is number;
+    }
+
+    function isValidStudyPlan(data, lang) {
+      return data.keys().hasAll(['lang'])
+        && data.lang is string && data.lang == lang
+        && (data.lang == 'EN' || data.lang == 'CN')
+        && data.keys().size() <= 40;
+    }
+
+    function isValidAnnotation(data) {
+      return data.keys().hasOnly(['strokes', 'texts', 'updatedAt'])
+        && (!('strokes' in data) || (data.strokes is list && data.strokes.size() <= 2000))
+        && (!('texts' in data) || (data.texts is list && data.texts.size() <= 500))
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidRoleplayProgress(data) {
+      return data.keys().hasAll(['missionId', 'lang', 'completed', 'stars', 'bestScore', 'lastPlayedAt'])
+        && data.keys().hasOnly([
+          'missionId', 'lang', 'completed', 'stars', 'bestScore',
+          'objectivesCompletedCount', 'playCount', 'lastPlayedAt'
+        ])
+        && data.missionId is string && data.missionId.size() > 0 && data.missionId.size() <= 128
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.completed is bool
+        && data.stars is number && data.stars >= 0 && data.stars <= 3
+        && data.bestScore is number && data.bestScore >= 0 && data.bestScore <= 100
+        && (!('objectivesCompletedCount' in data) || (data.objectivesCompletedCount is number && data.objectivesCompletedCount >= 0 && data.objectivesCompletedCount <= 20))
+        && (!('playCount' in data) || (data.playCount is number && data.playCount >= 0 && data.playCount <= 100000))
+        && data.lastPlayedAt is number;
+    }
+
+    function isValidShadowingLog(data) {
+      return data.keys().hasAll(['dateKey', 'lang', 'practiceCount', 'bestAccuracyPct', 'totalAccuracySum', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'lang', 'practiceCount', 'bestAccuracyPct', 'totalAccuracySum', 'updatedAt'])
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.practiceCount is number && data.practiceCount >= 0 && data.practiceCount <= 10000
+        && data.bestAccuracyPct is number && data.bestAccuracyPct >= 0 && data.bestAccuracyPct <= 100
+        && data.totalAccuracySum is number && data.totalAccuracySum >= 0
+        && data.updatedAt is number;
+    }
+
+    function isValidReadingProgress(data) {
+      return data.keys().hasAll(['storyId', 'lang', 'level', 'completed', 'bestQuizScore', 'quizTotal', 'readCount', 'lastReadAt'])
+        && data.keys().hasOnly(['storyId', 'lang', 'level', 'completed', 'bestQuizScore', 'quizTotal', 'readCount', 'lastReadAt'])
+        && data.storyId is string && data.storyId.size() > 0 && data.storyId.size() <= 128
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.level is string && data.level.size() <= 64
+        && data.completed is bool
+        && data.bestQuizScore is number && data.bestQuizScore >= 0 && data.bestQuizScore <= 100
+        && data.quizTotal is number && data.quizTotal >= 0 && data.quizTotal <= 100
+        && data.readCount is number && data.readCount >= 0 && data.readCount <= 100000
+        && data.lastReadAt is number;
+    }
+
+    function isValidReadingCustom(data) {
+      return data.keys().hasAll(['id', 'lang', 'level', 'category', 'title', 'titleTh', 'sentences', 'vocab', 'quiz'])
+        && data.keys().hasOnly([
+          'id', 'lang', 'level', 'category', 'title', 'titlePinyin', 'titleTh',
+          'summaryTh', 'estimatedMinutes', 'sentences', 'vocab', 'quiz', 'isCustom', 'createdAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.level is string && data.level.size() <= 64
+        && data.category is string && data.category.size() <= 80
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 300
+        && data.titleTh is string && data.titleTh.size() <= 300
+        && (!('titlePinyin' in data) || (data.titlePinyin is string && data.titlePinyin.size() <= 400))
+        && (!('summaryTh' in data) || (data.summaryTh is string && data.summaryTh.size() <= 1500))
+        && (!('estimatedMinutes' in data) || (data.estimatedMinutes is number && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 180))
+        && data.sentences is list && data.sentences.size() <= 300
+        && data.vocab is list && data.vocab.size() <= 100
+        && data.quiz is list && data.quiz.size() <= 20
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && (!('createdAt' in data) || data.createdAt is number);
+    }
+
+    function isValidWordbookSrs(data) {
+      return data.keys().hasAll(['id', 'lang', 'word', 'meaningTh', 'source', 'stage', 'intervalDays', 'repetitions', 'lapses', 'nextReviewAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'lang', 'word', 'reading', 'meaningTh', 'partOfSpeech',
+          'example', 'exampleTh', 'note', 'source', 'sourceLabel',
+          'stage', 'intervalDays', 'repetitions', 'lapses',
+          'nextReviewAt', 'lastReviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 160
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.word is string && data.word.size() > 0 && data.word.size() <= 200
+        && data.meaningTh is string && data.meaningTh.size() <= 500
+        && data.source is string && data.source.size() <= 64
+        && (!('reading' in data) || (data.reading is string && data.reading.size() <= 200))
+        && (!('partOfSpeech' in data) || (data.partOfSpeech is string && data.partOfSpeech.size() <= 64))
+        && (!('example' in data) || (data.example is string && data.example.size() <= 600))
+        && (!('exampleTh' in data) || (data.exampleTh is string && data.exampleTh.size() <= 600))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && (!('sourceLabel' in data) || (data.sourceLabel is string && data.sourceLabel.size() <= 160))
+        && data.stage is number && data.stage >= 0 && data.stage <= 20
+        && data.intervalDays is number && data.intervalDays >= 0 && data.intervalDays <= 3650
+        && data.repetitions is number && data.repetitions >= 0
+        && data.lapses is number && data.lapses >= 0
+        && data.nextReviewAt is number
+        && (!('lastReviewedAt' in data) || data.lastReviewedAt is number)
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
+    function isValidWordbookReviewLog(data) {
+      return data.keys().hasAll(['dateKey', 'lang', 'reviewedCount', 'rememberedCount', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'lang', 'reviewedCount', 'rememberedCount', 'updatedAt'])
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.reviewedCount is number && data.reviewedCount >= 0 && data.reviewedCount <= 10000
+        && data.rememberedCount is number && data.rememberedCount >= 0 && data.rememberedCount <= 10000
+        && data.updatedAt is number;
+    }
+
+    function isValidMistakeEntry(data) {
+      return data.keys().hasAll(['id', 'lang', 'source', 'sourceLabel', 'prompt', 'userWrongAnswer', 'correctAnswer', 'wrongCount', 'consecutiveCorrect', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'lang', 'source', 'sourceLabel', 'prompt', 'reading',
+          'options', 'correctOptionIndex', 'userWrongAnswer', 'correctAnswer',
+          'acceptedAnswers', 'explanationTh', 'vocabWord', 'vocabMeaningTh', 'vocabExample',
+          'wrongCount', 'consecutiveCorrect', 'status', 'masteredAt', 'lastPracticedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 160
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN')
+        && data.source is string && data.source.size() <= 64
+        && data.sourceLabel is string && data.sourceLabel.size() <= 200
+        && data.prompt is string && data.prompt.size() <= 2000
+        && data.userWrongAnswer is string && data.userWrongAnswer.size() <= 1000
+        && data.correctAnswer is string && data.correctAnswer.size() <= 1000
+        && (!('reading' in data) || (data.reading is string && data.reading.size() <= 300))
+        && (!('options' in data) || (data.options is list && data.options.size() <= 10))
+        && (!('correctOptionIndex' in data) || data.correctOptionIndex is number)
+        && (!('acceptedAnswers' in data) || (data.acceptedAnswers is list && data.acceptedAnswers.size() <= 20))
+        && (!('explanationTh' in data) || (data.explanationTh is string && data.explanationTh.size() <= 3000))
+        && (!('vocabWord' in data) || (data.vocabWord is string && data.vocabWord.size() <= 200))
+        && (!('vocabMeaningTh' in data) || (data.vocabMeaningTh is string && data.vocabMeaningTh.size() <= 500))
+        && (!('vocabExample' in data) || (data.vocabExample is string && data.vocabExample.size() <= 600))
+        && data.wrongCount is number && data.wrongCount >= 0
+        && data.consecutiveCorrect is number && data.consecutiveCorrect >= 0
+        && data.status is string && (data.status == 'active' || data.status == 'mastered')
+        && (!('masteredAt' in data) || data.masteredAt is number)
+        && (!('lastPracticedAt' in data) || data.lastPracticedAt is number)
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
+    function isValidAiCallHistory(data) {
+      return data.keys().hasAll([
+          'id', 'mode', 'lang', 'title', 'startedAt', 'endedAt',
+          'durationSeconds', 'participantSummary', 'coveredTopics',
+          'keywords', 'transcript', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'mode', 'lang', 'title', 'startedAt', 'endedAt',
+          'durationSeconds', 'participantSummary', 'docFileName',
+          'coveredTopics', 'keywords', 'transcript', 'studySheet',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.mode is string && (data.mode == 'free_talk' || data.mode == 'roleplay' || data.mode == 'duo_studio' || data.mode == 'classroom')
+        && data.lang is string && (data.lang == 'EN' || data.lang == 'CN' || data.lang == 'TH')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 240
+        && data.startedAt is number && data.startedAt > 0
+        && data.endedAt is number && data.endedAt >= data.startedAt
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.participantSummary is string && data.participantSummary.size() <= 240
+        && (!('docFileName' in data) || (data.docFileName is string && data.docFileName.size() <= 160))
+        && data.coveredTopics is list && data.coveredTopics.size() <= 30
+        && data.keywords is list && data.keywords.size() <= 40
+        && data.transcript is list && data.transcript.size() <= 200
+        && (!('studySheet' in data) || data.studySheet is map)
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
+    function isValidKaraokeFavorite(data) {
+      return data.keys().hasAll(['songKey', 'title', 'artist', 'language', 'addedAt'])
+        && data.keys().hasOnly(['songKey', 'curatedId', 'videoId', 'title', 'artist', 'language', 'thumbnailUrl', 'addedAt'])
+        && data.songKey is string && data.songKey.size() > 0 && data.songKey.size() <= 128
+        && data.title is string && data.title.size() <= 200
+        && data.artist is string && data.artist.size() <= 200
+        && data.language is string && (data.language == 'en' || data.language == 'zh')
+        && (!('curatedId' in data) || (data.curatedId is string && data.curatedId.size() <= 64))
+        && (!('videoId' in data) || (data.videoId is string && data.videoId.size() <= 32))
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 400))
+        && data.addedAt is number;
+    }
+
+    function isValidKaraokeHistory(data) {
+      return data.keys().hasAll(['songKey', 'videoId', 'title', 'artist', 'language', 'lastPlayedAt', 'playCount'])
+        && data.keys().hasOnly([
+          'songKey', 'curatedId', 'videoId', 'title', 'artist', 'language',
+          'thumbnailUrl', 'lastPlayedAt', 'playCount', 'bestQuizScore', 'bestQuizTotal'
+        ])
+        && data.songKey is string && data.songKey.size() > 0 && data.songKey.size() <= 128
+        && data.videoId is string && data.videoId.size() <= 32
+        && data.title is string && data.title.size() <= 200
+        && data.artist is string && data.artist.size() <= 200
+        && data.language is string && (data.language == 'en' || data.language == 'zh')
+        && (!('curatedId' in data) || (data.curatedId is string && data.curatedId.size() <= 64))
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 400))
+        && data.lastPlayedAt is number
+        && data.playCount is number && data.playCount >= 0
+        && (!('bestQuizScore' in data) || data.bestQuizScore is number)
+        && (!('bestQuizTotal' in data) || data.bestQuizTotal is number);
+    }
+
+    function isValidKaraokeOffset(data) {
+      return data.keys().hasAll(['videoId', 'offsetSec', 'updatedAt'])
+        && data.keys().hasOnly(['videoId', 'offsetSec', 'updatedAt'])
+        && data.videoId is string && data.videoId.size() > 0 && data.videoId.size() <= 32
+        && data.offsetSec is number && data.offsetSec >= -60 && data.offsetSec <= 60
+        && data.updatedAt is number;
+    }
+
+    function isValidBoundedUserRecord(data) {
+      return data.keys().size() > 0 && data.keys().size() <= 40;
+    }
+
     function isValidKaraokeSong(data) {
       return data.keys().hasAll(['songKey', 'videoId', 'title', 'artist', 'language', 'lines', 'vocabDeck', 'cachedAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -48,39 +359,16 @@ service cloud.firestore {
         && (!('curatedId' in data) || (data.curatedId is string && data.curatedId.size() <= 64))
         && (!('difficulty' in data) || (data.difficulty is string && (data.difficulty == 'beginner' || data.difficulty == 'intermediate' || data.difficulty == 'advanced')))
         && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 400))
-        && (!('durationSec' in data) || data.durationSec is number)
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 3600))
         && (!('isSynced' in data) || data.isSynced is bool)
         && (!('lrcSource' in data) || (data.lrcSource is string && (data.lrcSource == 'lrclib' || data.lrcSource == 'manual' || data.lrcSource == 'plain')))
         && (!('alternativeVideoIds' in data) || (data.alternativeVideoIds is list && data.alternativeVideoIds.size() <= 6))
         && data.lines is list && data.lines.size() > 0 && data.lines.size() <= 200
         && data.vocabDeck is list && data.vocabDeck.size() <= 15
-        && (!('playCount' in data) || data.playCount is number)
+        && (!('playCount' in data) || (data.playCount is number && data.playCount >= 0 && data.playCount <= 10000000))
         && data.cachedAt is number
         && data.updatedAt is number
         && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128));
-    }
-
-    // Global Karaoke Song Cache (get by exact songKey for instant free playback; validated signed-in cache writes)
-    match /karaoke_songs/{songKey} {
-      allow get: if isValidId(songKey);
-      allow list: if false;
-      allow create: if isSignedIn()
-        && isValidId(songKey)
-        && isValidKaraokeSong(incoming())
-        && incoming().songKey == songKey
-        && incoming().createdByUid == request.auth.uid;
-      allow update: if isSignedIn()
-        && isValidId(songKey)
-        && isValidKaraokeSong(incoming())
-        && (
-          isAdmin()
-          || (
-            incoming().songKey == existing().songKey
-            && incoming().videoId == existing().videoId
-            && incoming().diff(existing()).affectedKeys().hasOnly(['lines', 'vocabDeck', 'alternativeVideoIds', 'isSynced', 'lrcSource', 'updatedAt', 'playCount', 'createdByUid'])
-          )
-        );
-      allow delete: if isAdmin();
     }
 
     function isValidCommunityKaraokeSong(data) {
@@ -107,79 +395,352 @@ service cloud.firestore {
         && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128));
     }
 
-    // Public Community Karaoke Song Index (lightweight metadata only; quality-checked synced songs >= 8 lines)
-    match /karaoke_community_index/{songKey} {
-      allow get: if isValidId(songKey) && (existing().isPublic == true || isAdmin());
-      allow list: if existing().isPublic == true || isAdmin();
-      allow create: if isSignedIn()
+    // 4. Global Karaoke Song Cache (Creator/Admin Update Only — Anti-Vandalism)
+    match /karaoke_songs/{songKey} {
+      allow get: if isValidId(songKey);
+      allow list: if false;
+      allow create: if isVerifiedUser()
         && isValidId(songKey)
-        && isValidCommunityKaraokeSong(incoming())
+        && isValidKaraokeSong(incoming())
         && incoming().songKey == songKey
-        && incoming().isPublic == true
         && incoming().createdByUid == request.auth.uid;
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isValidId(songKey)
-        && isValidCommunityKaraokeSong(incoming())
+        && isValidKaraokeSong(incoming())
         && (
           isAdmin()
           || (
-            incoming().songKey == existing().songKey
+            'createdByUid' in existing()
+            && existing().createdByUid == request.auth.uid
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().songKey == existing().songKey
             && incoming().videoId == existing().videoId
-            && incoming().isPublic == existing().isPublic
-            && incoming().addedAt == existing().addedAt
-            && (!('createdByUid' in existing()) || incoming().createdByUid == existing().createdByUid)
-            && incoming().playCount >= existing().playCount
-            && incoming().playCount <= existing().playCount + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt', 'lineCount', 'vocabCount', 'title', 'artist', 'thumbnailUrl'])
+            && incoming().cachedAt == existing().cachedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lines', 'vocabDeck', 'alternativeVideoIds', 'isSynced', 'lrcSource', 'updatedAt', 'playCount'
+            ])
           )
         );
       allow delete: if isAdmin();
     }
 
+    // 5. Public Community Karaoke Index (Tiered Update: Creator edits metadata; Others increment playCount by +1 only)
+    match /karaoke_community_index/{songKey} {
+      allow get: if isValidId(songKey) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(songKey)
+        && isValidCommunityKaraokeSong(incoming())
+        && incoming().songKey == songKey
+        && incoming().isPublic == true
+        && incoming().createdByUid == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(songKey)
+        && isValidCommunityKaraokeSong(incoming())
+        && (
+          isAdmin()
+          || (
+            // Action 1: Original creator updates song metadata
+            'createdByUid' in existing()
+            && existing().createdByUid == request.auth.uid
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().songKey == existing().songKey
+            && incoming().videoId == existing().videoId
+            && incoming().isPublic == existing().isPublic
+            && incoming().addedAt == existing().addedAt
+            && incoming().playCount >= existing().playCount
+            && incoming().playCount <= existing().playCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'playCount', 'updatedAt', 'lineCount', 'vocabCount', 'title', 'artist', 'thumbnailUrl'
+            ])
+          )
+          || (
+            // Action 2: Other signed-in users may ONLY increment playCount by +1
+            incoming().songKey == existing().songKey
+            && incoming().videoId == existing().videoId
+            && incoming().isPublic == existing().isPublic
+            && incoming().addedAt == existing().addedAt
+            && (!('createdByUid' in existing()) || incoming().createdByUid == existing().createdByUid)
+            && incoming().playCount == existing().playCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 6. Legacy Top-Level User Progress
     match /user_progress/{userId} {
-      allow read: if isSignedIn() && isOwner(userId) && isValidId(userId);
-      allow create: if isSignedIn() 
-        && isOwner(userId) 
+      allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
         && isValidId(userId)
         && isValidUserProgress(incoming(), userId);
-      allow update: if isSignedIn() 
-        && isOwner(userId) 
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
         && isValidId(userId)
         && isValidUserProgress(incoming(), userId)
         && incoming().userId == existing().userId;
       allow delete: if false;
     }
-    // All data nested under /users/{userId}
+
+    // 7. Users Root & Explicit Subcollections (Zero-Trust — NO wildcard document=**!)
     match /users/{userId} {
-      allow read, write: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId));
-      match /{document=**} {
-        allow read, write: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId));
-      }
-      match /chat_sessions/{sessionId} {
-        allow read, delete: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId) && isValidId(sessionId));
-        allow create, update: if isAdmin() || (isSignedIn() 
-          && isOwner(userId) 
-          && isValidId(userId)
-          && isValidId(sessionId)
-          && isValidChatSession(incoming()));
-      }
-      match /learning_plans/{planId} {
-        allow read: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId));
-        allow create, update: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId) && isValidId(planId) && incoming().keys().hasAll(["plan", "updatedAt"]) && incoming().plan is string && incoming().updatedAt is number);
+      allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfileCreate(incoming(), userId)
+        && (isAdmin() || isOwner(userId));
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfileUpdate(incoming(), userId)
+        && (
+          // Never allow writing/modifying a new BYOK key onto root profile; only allow deleting legacy fields or leaving untouched during login before migration
+          (!('byokApiKey' in incoming()) || ('byokApiKey' in existing() && incoming().byokApiKey == existing().byokApiKey))
+          && (!('byokUpdatedAt' in incoming()) || ('byokUpdatedAt' in existing() && incoming().byokUpdatedAt == existing().byokUpdatedAt))
+        )
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'displayName', 'email', 'photoURL', 'lastLoginAt', 'currentSessionId',
+              'byokApiKey', 'byokUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // Subscription & Credits: STRICTLY SERVER/ADMIN-WRITE ONLY (Owner Read-Only)
+      match /subscription/{docId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && docId == 'current');
+        allow list: if isAdmin();
+        allow create, update, delete: if isAdmin();
       }
 
-      match /memory/global {
-        allow read: if isAdmin() || (isSignedIn() && isOwner(userId) && isValidId(userId));
-        allow create, update: if isAdmin() || (isSignedIn()
+      // User Private BYOK API Key: STRICTLY OWNER-ONLY (Admins CANNOT read or write!)
+      match /settings/byok {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
           && isOwner(userId)
           && isValidId(userId)
-          && isValidUserMemory(incoming()));
+          && isValidByokSecret(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+      }
+
+      // Daily BYOK Quota Counters: SERVER/ADMIN-WRITE ONLY (Prevents client self-reset)
+      match /settings/byok_daily_usage {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow list: if false;
+        allow create, update, delete: if isAdmin();
+      }
+
+      // Chat Sessions
+      match /chat_sessions/{sessionId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(sessionId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidFlexId(sessionId)
+          && isValidChatSession(incoming())
+          && (isAdmin() || isOwner(userId));
+        allow delete: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(sessionId));
+      }
+
+      // Tutor Cross-Call Memory (EN, CN, TH, or legacy global)
+      match /memory/{lang} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && (lang == 'EN' || lang == 'CN' || lang == 'TH' || lang == 'global'));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && (lang == 'EN' || lang == 'CN' || lang == 'TH' || lang == 'global')
+          && isValidUserMemory(incoming())
+          && (isAdmin() || isOwner(userId));
+        allow delete: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+      }
+
+      // Live Call History (EN, CN, TH)
+      match /live_history/{lang} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && (lang == 'EN' || lang == 'CN' || lang == 'TH'));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && (lang == 'EN' || lang == 'CN' || lang == 'TH')
+          && isValidLiveHistory(incoming())
+          && (isAdmin() || isOwner(userId));
+        allow delete: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+      }
+
+      // Learning Plans (legacy path)
+      match /learning_plans/{planId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(planId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidFlexId(planId)
+          && isValidLearningPlan(incoming())
+          && (isAdmin() || isOwner(userId));
+        allow delete: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(planId));
+      }
+
+      // Structured Study Plans (EN / CN)
+      match /studyPlans/{lang} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && (lang == 'EN' || lang == 'CN'));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && (lang == 'EN' || lang == 'CN')
+          && isValidStudyPlan(incoming(), lang)
+          && (isAdmin() || isOwner(userId));
+        allow delete: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && (lang == 'EN' || lang == 'CN'));
+      }
+
+      // Sheet Annotations
+      match /annotations/{sheetId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(sheetId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(sheetId) && isValidAnnotation(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(sheetId);
+      }
+
+      // Roleplay Progress
+      match /roleplay_progress/{progressId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(progressId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(progressId) && isValidRoleplayProgress(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(progressId);
+      }
+
+      // Shadowing Practice Logs
+      match /shadowing_logs/{logId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId) && isValidShadowingLog(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId);
+      }
+
+      // Reading Progress & Custom Articles
+      match /reading_progress/{storyId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(storyId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(storyId) && isValidReadingProgress(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(storyId);
+      }
+      match /reading_custom/{articleId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(articleId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(articleId) && isValidReadingCustom(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(articleId);
+      }
+
+      // Personal SRS Wordbook & Review Logs
+      match /wordbook_srs/{wordId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(wordId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(wordId) && isValidWordbookSrs(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(wordId);
+      }
+      match /wordbook_review_logs/{logId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId) && isValidWordbookReviewLog(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(logId);
+      }
+
+      // Smart Mistake Notebook
+      match /mistake_notebook/{mistakeId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(mistakeId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(mistakeId) && isValidMistakeEntry(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(mistakeId);
+      }
+
+      // AI Video Call History (All 4 Call Modes, capped at 100 latest entries)
+      match /ai_call_history/{callId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(callId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(callId)
+          && isValidAiCallHistory(incoming())
+          && incoming().id == callId;
+        allow update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(callId)
+          && isValidAiCallHistory(incoming())
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(callId);
+      }
+
+      // User Karaoke Personal Subcollections
+      match /karaoke_favorites/{songKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey) && isValidKaraokeFavorite(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey);
+      }
+      match /karaoke_history/{songKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey) && isValidKaraokeHistory(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(songKey);
+      }
+      match /karaoke_offsets/{videoId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(videoId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(videoId) && isValidKaraokeOffset(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(videoId);
+      }
+
+      // Flashcards, GoodNotes, Mock & Vocab Exam Results, Game Stars, Bookmarks
+      match /flashcard_progress/{docId} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(docId);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(docId) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(docId);
+      }
+      match /goodnotes_progress/{levelKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(levelKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(levelKey) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(levelKey);
+      }
+      match /mock_results/{resultId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId);
+      }
+      match /vocab_test_results/{resultId} {
+        allow get: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId));
+        allow list: if isAdmin() || (isVerifiedUser() && isOwner(userId) && isValidId(userId));
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(resultId);
+      }
+      match /game_stars/{stageKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(stageKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(stageKey) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(stageKey);
+      }
+      match /module_bookmarks/{bookmarkKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(bookmarkKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(bookmarkKey) && isValidBoundedUserRecord(incoming());
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(bookmarkKey);
       }
     }
+
+    // 8. Verified Payment Slips (ZERO PII LEAK: Admin or Slip Owner Read-Only; Server/Admin Write Only)
     match /verified_slips/{transRef} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
-      allow update, delete: if isAdmin();
+      allow get: if isValidFlexId(transRef) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // 9. Trial Device Claims (Strictly Server-Only Anti-Abuse Registry — Zero Client Access)
+    match /trial_device_claims/{claimHash} {
+      allow read, write: if false;
     }
   }
 }

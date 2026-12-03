@@ -1,12 +1,13 @@
 import { auth } from '../firebase';
-import { getFirebaseAuthHeaders } from './authHeaders';
+import { getFirebaseAuthHeaders, openLoginModal } from './authHeaders';
 import {
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
   getByokQuotaStatus,
   getStoredByokKey,
 } from './byokService';
 import {
-  deductCredit,
+  applyServerSubscriptionSnapshot,
   getTotalCredits,
   loadUserSubscription,
 } from './subscriptionService';
@@ -102,6 +103,19 @@ async function resolveTranslatorAuthMode(paidWithCredits?: boolean): Promise<{
   return { byokKey, paidWithCredits: false };
 }
 
+async function syncTranslatorBillingFromServer(data: any, paidWithCredits: boolean, isSuccess: boolean): Promise<void> {
+  if (data?.subscription) {
+    applyServerSubscriptionSnapshot(data.subscription);
+  } else if (isSuccess && paidWithCredits) {
+    await loadUserSubscription(true).catch(() => {});
+  }
+  if (data?.byokUsage) {
+    applyServerByokUsageSnapshot(data.byokUsage);
+  } else if (isSuccess && !paidWithCredits) {
+    await consumeByokFreeQuota('translate_ai');
+  }
+}
+
 /**
  * 0-Baht Unlimited Free Basic Translation via server proxy
  */
@@ -111,9 +125,10 @@ export async function translateBasic(params: {
   targetLang: TranslatorLang;
   signal?: AbortSignal;
 }): Promise<BasicTranslateResponse> {
+  const headers = await getFirebaseAuthHeaders();
   const res = await fetch('/api/translate/basic', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       text: params.text,
       sourceLang: params.sourceLang,
@@ -123,6 +138,10 @@ export async function translateBasic(params: {
   });
 
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    openLoginModal();
+    throw new Error(data.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้งานระบบแปลภาษาครับ');
+  }
   if (!res.ok) {
     throw new Error(data.error || 'ไม่สามารถแปลข้อความได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
   }
@@ -158,6 +177,7 @@ export async function translateDeepAi(params: {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, false);
     throw new TranslatorAiError(
       data.error || 'ไม่สามารถวิเคราะห์คำแปลด้วย AI ได้ในขณะนี้',
       {
@@ -165,15 +185,12 @@ export async function translateDeepAi(params: {
         byokRequired: Boolean(data.byokRequired),
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
+        insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
       }
     );
   }
 
-  if (authMode.paidWithCredits) {
-    await deductCredit(1);
-  } else {
-    await consumeByokFreeQuota('translate_ai');
-  }
+  await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, true);
   return data as DeepTranslateResponse;
 }
 
@@ -206,6 +223,7 @@ export async function polishSentenceAi(params: {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, false);
     throw new TranslatorAiError(
       data.error || 'ไม่สามารถเกลาประโยคได้ในขณะนี้',
       {
@@ -213,15 +231,12 @@ export async function polishSentenceAi(params: {
         byokRequired: Boolean(data.byokRequired),
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
+        insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
       }
     );
   }
 
-  if (authMode.paidWithCredits) {
-    await deductCredit(1);
-  } else {
-    await consumeByokFreeQuota('translate_ai');
-  }
+  await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, true);
   return data as PolishResponse;
 }
 
@@ -253,6 +268,7 @@ export async function translateImageAi(params: {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, false);
     throw new TranslatorAiError(
       data.error || 'ไม่สามารถอ่านและแปลข้อความจากรูปภาพได้ในขณะนี้',
       {
@@ -260,15 +276,12 @@ export async function translateImageAi(params: {
         byokRequired: Boolean(data.byokRequired),
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
+        insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
       }
     );
   }
 
-  if (authMode.paidWithCredits) {
-    await deductCredit(1);
-  } else {
-    await consumeByokFreeQuota('translate_ai');
-  }
+  await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, true);
   return data as ImageTranslateResponse;
 }
 
@@ -298,6 +311,7 @@ export async function transcribeVoiceAi(params: {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, false);
     throw new TranslatorAiError(
       data.error || 'ไม่สามารถถอดเสียงพูดได้ในขณะนี้',
       {
@@ -305,15 +319,12 @@ export async function transcribeVoiceAi(params: {
         byokRequired: Boolean(data.byokRequired),
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
+        insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
       }
     );
   }
 
-  if (authMode.paidWithCredits) {
-    await deductCredit(1);
-  } else {
-    await consumeByokFreeQuota('translate_ai');
-  }
+  await syncTranslatorBillingFromServer(data, authMode.paidWithCredits, true);
   return { transcript: String(data.transcript || '').trim() };
 }
 

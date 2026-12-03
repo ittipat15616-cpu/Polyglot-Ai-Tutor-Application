@@ -140,6 +140,7 @@ export default function MockTestsTabArea({ activeLang, onAskAI }: { activeLang?:
               <p className="text-gray-500 font-medium">เลือกระบบจำลองสอบที่คุณต้องการ</p>
             </div>
             <button
+              id="tutorial-mock-history-btn"
               onClick={async () => {
                 await fetchHistory();
                 setShowHistoryModal(true);
@@ -150,7 +151,7 @@ export default function MockTestsTabArea({ activeLang, onAskAI }: { activeLang?:
             </button>
           </div>
           {byokQuota.hasKey && (
-            <div className={`mb-6 px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold ${
+            <div id="tutorial-mock-byok-strip" className={`mb-6 px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold ${
               byokQuota.canUseFree
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : 'bg-amber-50 border-amber-200 text-amber-800'
@@ -177,6 +178,7 @@ export default function MockTestsTabArea({ activeLang, onAskAI }: { activeLang?:
               <p className="text-sm text-gray-500 mt-2 text-center">จำลองสอบ IELTS ครบทั้ง 4 ทักษะ</p>
             </button>
             <button
+              id="tutorial-mock-toeic-category"
               onClick={() => setSelectedCategory('TOEIC')}
               className="group flex flex-col items-center justify-center p-8 bg-white border border-gray-100 rounded-3xl shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-blue-500 transition-all duration-300"
             >
@@ -394,6 +396,7 @@ export default function MockTestsTabArea({ activeLang, onAskAI }: { activeLang?:
             <p className="text-gray-500 font-medium">ระบบจำลองการสอบเสมือนจริงแบบจับเวลา พร้อมให้ AI ตรวจให้คะแนน</p>
           </div>
           <button
+            id="tutorial-mock-history-btn"
             onClick={async () => {
               await fetchHistory();
               setShowHistoryModal(true);
@@ -405,7 +408,7 @@ export default function MockTestsTabArea({ activeLang, onAskAI }: { activeLang?:
         </div>
 
         {byokQuota.hasKey && (
-          <div className={`-mt-3 px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold ${
+          <div id="tutorial-mock-byok-strip" className={`-mt-3 px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold ${
             byokQuota.canUseFree
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-amber-50 border-amber-200 text-amber-800'

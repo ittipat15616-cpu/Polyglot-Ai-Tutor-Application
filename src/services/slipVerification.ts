@@ -1,7 +1,16 @@
 import jsQR from 'jsqr';
-import { db, auth } from '../firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { auth } from '../firebase';
 import { getFirebaseAuthHeaders } from './authHeaders';
+import { applyServerSubscriptionSnapshot } from './subscriptionService';
+import type { UserSubscriptionState } from '../types/subscription';
+
+export interface SlipPurchaseRequest {
+  itemType: 'tier' | 'lifetime' | 'topup';
+  tierId?: 'STARTER' | 'BASIC' | 'PLUS';
+  billingCycle?: 'monthly' | 'annual';
+  lifetimePackageId?: 'ALL_PAGES' | 'BYOK_UNLIMITED' | 'ALL_IN_ONE';
+  topupAmount?: number;
+}
 
 export interface SlipVerificationResult {
   success: boolean;
@@ -9,10 +18,11 @@ export interface SlipVerificationResult {
   transRef?: string;
   amount?: number;
   timestamp?: number;
+  subscription?: UserSubscriptionState;
 }
 
 /**
- * Reads Bank QR Code from uploaded slip image using jsQR
+ * Reads Bank QR Code from uploaded slip image using jsQR (sent as an anti-replay signal to server)
  */
 export async function readQrFromImage(file: File): Promise<string | null> {
   return new Promise((resolve) => {
@@ -54,8 +64,8 @@ function compressImageToBase64(file: File): Promise<string | null> {
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
-        const MAX_SIZE = 800;
-        
+        const MAX_SIZE = 1000;
+
         if (width > height) {
           if (width > MAX_SIZE) {
             height *= MAX_SIZE / width;
@@ -67,14 +77,14 @@ function compressImageToBase64(file: File): Promise<string | null> {
             height = MAX_SIZE;
           }
         }
-        
+
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) return resolve(null);
-        
+
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.6));
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
       };
       img.onerror = () => resolve(null);
       img.src = e.target?.result as string;
@@ -85,106 +95,76 @@ function compressImageToBase64(file: File): Promise<string | null> {
 }
 
 /**
- * Computes a SHA-256 string for fallback file deduplication
- */
-export async function computeFileHash(file: File): Promise<string> {
-  const buffer = await file.arrayBuffer();
-  const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-/**
- * Zero-Cost Verified Bank Deposit & Anti-Fraud Scanner
+ * Server-Authoritative PromptPay Slip Verification & Atomic Fulfillment.
+ * - Never trusts client price or writes directly to Firestore from the browser.
+ * - Server enforces catalog pricing, 3-layer fail-closed duplicate checks, AI Vision verification,
+ *   and atomic Firestore transaction crediting/tier upgrade.
  */
 export async function verifyPaymentSlip(
   file: File,
-  expectedAmount: number
+  purchase: SlipPurchaseRequest
 ): Promise<SlipVerificationResult> {
   const user = auth.currentUser;
   if (!user) {
     return { success: false, message: 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนชำระเงิน' };
   }
 
-  // 1. Read QR Payload or Compute File Hash
-  let rawQr = await readQrFromImage(file);
-  const fileHash = await computeFileHash(file);
-  const imageUrl = await compressImageToBase64(file);
-  
-  // Extract transaction reference or fallback to image hash
-  const transRef = rawQr ? rawQr.trim() : `HASH_${fileHash}`;
+  const [rawQr, imageUrl] = await Promise.all([
+    readQrFromImage(file),
+    compressImageToBase64(file),
+  ]);
 
-  // 2. AI Verification via Gemini Backend
+  if (!imageUrl) {
+    return {
+      success: false,
+      message: '⛔ ไม่สามารถอ่านไฟล์รูปภาพสลิปได้ กรุณาเลือกไฟล์ JPG หรือ PNG ใหม่',
+    };
+  }
+
   try {
     const verifyRes = await fetch('/api/verify-slip', {
       method: 'POST',
       headers: await getFirebaseAuthHeaders(),
-      body: JSON.stringify({ imageUrl, expectedAmount })
+      body: JSON.stringify({
+        imageUrl,
+        rawQr: rawQr ? rawQr.trim() : null,
+        itemType: purchase.itemType,
+        tierId: purchase.tierId,
+        billingCycle: purchase.billingCycle,
+        lifetimePackageId: purchase.lifetimePackageId,
+        topupAmount: purchase.topupAmount,
+      }),
     });
-    
-    if (!verifyRes.ok) {
-      throw new Error('Failed to verify slip via API');
-    }
-    
-    const verifyData = await verifyRes.json();
-    if (!verifyData.isValid) {
+
+    const data = await verifyRes.json().catch(() => null);
+
+    if (!verifyRes.ok || !data || !data.success || !data.isValid) {
       return {
         success: false,
-        message: `⛔ สลิปไม่ถูกต้อง: ${verifyData.reason || 'กรุณาอัปโหลดสลิปที่ถูกต้อง'}`
+        message:
+          data?.message ||
+          (data?.reason ? `⛔ สลิปไม่ถูกต้อง: ${data.reason}` : '⛔ เกิดข้อผิดพลาดในการตรวจสอบสลิป กรุณาลองใหม่อีกครั้ง'),
       };
     }
+
+    let updatedSub: UserSubscriptionState | undefined;
+    if (data.subscription) {
+      updatedSub = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    }
+
+    return {
+      success: true,
+      message: data.message || '✅ ตรวจสอบสลิปโอนเงินสำเร็จ! อัปเดตสิทธิ์การใช้งานเรียบร้อยแล้ว',
+      transRef: data.transRef,
+      amount: data.amount,
+      timestamp: data.timestamp || Date.now(),
+      subscription: updatedSub,
+    };
   } catch (e) {
-    console.error('Error verifying slip with AI:', e);
+    console.error('Error verifying slip with server:', e);
     return {
       success: false,
-      message: '⛔ เกิดข้อผิดพลาดในการตรวจสอบสลิป กรุณาลองใหม่อีกครั้ง'
+      message: '⛔ ไม่สามารถเชื่อมต่อระบบตรวจสอบสลิปได้ กรุณาลองใหม่อีกครั้ง',
     };
   }
-
-  // 3. Anti-Reuse Check in Firestore: Has this slip / QR transRef been used before?
-  if (db) {
-    try {
-      const slipDocRef = doc(db, 'verified_slips', transRef);
-      const snap = await getDoc(slipDocRef);
-      if (snap.exists()) {
-        return {
-          success: false,
-          message: '⛔ สลิปนี้ถูกใช้งานระบบเปิดแพ็กเกจไปแล้ว ไม่สามารถนำสลิปเดิมมาใช้ซ้ำได้'
-        };
-      }
-    } catch (e: any) {
-      if (e?.code !== 'unavailable' && !e?.message?.includes('offline')) {
-        console.error('Error checking duplicate slip in Firestore:', e);
-      }
-    }
-  }
-
-  // 4. Save to Firestore verified_slips to lock out reuse
-  if (db) {
-    try {
-      const slipDocRef = doc(db, 'verified_slips', transRef);
-      await setDoc(slipDocRef, {
-        transRef,
-        fileHash,
-        userId: user.uid,
-        userEmail: user.email || '',
-        userName: user.displayName || '',
-        amount: expectedAmount,
-        verifiedAt: Date.now(),
-        imageUrl: imageUrl || ''
-      });
-    } catch (e: any) {
-      if (e?.code !== 'unavailable' && !e?.message?.includes('offline')) {
-        console.error('Error saving verified slip code to Firestore:', e);
-      }
-    }
-  }
-
-  return {
-    success: true,
-    message: `✅ ตรวจสอบสลิปโอนเงิน ${expectedAmount} บาทสำเร็จ! ยืนยันเงินเข้าบัญชีเรียบร้อย`,
-    transRef,
-    amount: expectedAmount,
-    timestamp: Date.now()
-  };
 }

@@ -185,6 +185,7 @@ export const RoleplayLobby: React.FC<RoleplayLobbyProps> = ({
               <span>สุ่มด่านท้าทาย</span>
             </button>
             <button
+              id="tutorial-roleplay-create-custom"
               type="button"
               onClick={onOpenCustomMission}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
@@ -226,7 +227,7 @@ export const RoleplayLobby: React.FC<RoleplayLobbyProps> = ({
       </div>
 
       {/* 5 Category Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+      <div id="tutorial-roleplay-categories" className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
         {ROLEPLAY_CATEGORIES.map((cat) => {
           const isSelected = !trimmedQuery && selectedCategory === cat.id;
           const catStats = stats.perCategory[cat.id];
@@ -259,7 +260,7 @@ export const RoleplayLobby: React.FC<RoleplayLobbyProps> = ({
       </div>
 
       {/* Category Description + Search + Filters */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/80 border border-slate-200/80 rounded-xl px-4 py-3">
+      <div id="tutorial-roleplay-filters" className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/80 border border-slate-200/80 rounded-xl px-4 py-3">
         <div className="min-w-0">
           {trimmedQuery ? (
             <div className="text-sm text-slate-700">
@@ -390,7 +391,7 @@ export const RoleplayLobby: React.FC<RoleplayLobbyProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div id="tutorial-roleplay-mission-grid" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {visibleMissions.map((mission) => {
               const rec = progressMap[mission.id];
               const isCompleted = Boolean(rec?.completed);

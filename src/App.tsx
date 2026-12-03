@@ -19,14 +19,24 @@ import LearningPlanModal from './components/LearningPlanModal';
 import VocabGamesArea from './components/VocabGamesArea';
 import TranslatorArea from './components/translator/TranslatorArea';
 import TutorialOverlay from './components/tutorial/TutorialOverlay';
-import { TUTORIAL_SCRIPTS } from './data/tutorialData';
+import { TUTORIAL_SCRIPTS, resolveTutorialTopics, TutorialTopicOption } from './data/tutorialData';
+import {
+  TUTORIAL_CONTEXT_EVENT,
+  OPEN_TUTORIAL_EVENT,
+  TutorialContextChangeDetail,
+  OpenTutorialGuideDetail,
+  hasVisitedTutorialTab,
+  markTutorialTabVisited,
+} from './utils/tutorialContext';
 import { initAuth, logout, listenToUserSession } from './firebase';
 import SubscriptionModal from './components/SubscriptionModal';
 import ByokModal from './components/ByokModal';
-import { loadUserSubscription, getTotalCredits, syncAdminSubscriptions } from './services/subscriptionService';
+import { loadUserSubscription, getTotalCredits, clearSubscriptionCache } from './services/subscriptionService';
 import {
   clearLocalByokSession,
   hasActiveByokKey,
+  getByokCallRates,
+  formatByokCallRateShort,
   syncByokDailyUsageWithFirestore,
   syncByokKeyWithFirestore,
 } from './services/byokService';
@@ -38,6 +48,7 @@ import AIAssistantContext from './components/AIAssistantContext';
 import { InAppBrowserOverlay } from './components/InAppBrowserOverlay';
 import { InstallPromptModal } from './components/InstallPromptModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
+import { showAlert } from './components/AppDialogProvider';
 import PromoStudioRecorder from './components/recorder/PromoStudioRecorder';
 import MobileCameraOverlay from './components/recorder/MobileCameraOverlay';
 import StandaloneSubtitleModal from './components/recorder/StandaloneSubtitleModal';
@@ -244,27 +255,19 @@ export default function App() {
         syncMistakesWithFirestore(true).catch((e) => console.warn('Sync mistakes:', e));
         syncReadingProgressWithFirestore(true).catch((e) => console.warn('Sync reading:', e));
         syncCustomArticlesWithFirestore(true).catch((e) => console.warn('Sync custom reading:', e));
-        if (isAdminEmail(user.email)) {
-          syncAdminSubscriptions().catch((e) => console.warn('Sync admin subscriptions:', e));
-        }
         
         sessionUnsubscribe = listenToUserSession(user, async () => {
-          alert('บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น ระบบจะทำการออกจากระบบโดยอัตโนมัติ');
+          await showAlert({
+            title: 'มีการเข้าสู่ระบบจากอุปกรณ์อื่น',
+            message: 'บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น ระบบจะทำการออกจากระบบโดยอัตโนมัติ',
+            tone: 'warning',
+          });
           await logout();
         });
       },
       () => {
-        const isAIAgent = navigator.userAgent.toLowerCase().includes("bot") || navigator.userAgent.toLowerCase().includes("crawler") || navigator.userAgent.toLowerCase().includes("spider") || navigator.userAgent.toLowerCase().includes("ai");
-        if (isAIAgent) {
-          setCurrentUser({
-            uid: "ai-agent-bypass",
-            name: "AI Reviewer",
-            email: "ai@polyglot.local",
-            isSubscribed: true
-          });
-          return;
-        }
         setCurrentUser(null);
+        clearSubscriptionCache();
         clearLocalByokSession();
         setHasByok(false);
         resetWordbookMemoryCache();
@@ -284,11 +287,16 @@ export default function App() {
 
   const [subState, setSubState] = useState<UserSubscriptionState | null>(null);
   const [showSubModal, setShowSubModal] = useState(false);
-  const [subModalTab, setSubModalTab] = useState<'tiers' | 'topup'>('tiers');
+  const [subModalTab, setSubModalTab] = useState<'tiers' | 'lifetime' | 'topup'>('tiers');
   const [showByokModal, setShowByokModal] = useState(false);
   const [hasByok, setHasByok] = useState(hasActiveByokKey());
 
   const [tutorialOverrideKey, setTutorialOverrideKey] = useState<string | null>(null);
+  const [tutorialModalLayer, setTutorialModalLayer] = useState<boolean>(false);
+  const [tutorialCustomTopics, setTutorialCustomTopics] = useState<TutorialTopicOption[] | null>(null);
+  const [subContextByTab, setSubContextByTab] = useState<Record<string, string | null>>({});
+  const [isTutorialGlowActive, setIsTutorialGlowActive] = useState<boolean>(false);
+  const tutorialGlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const handleOpenSub = (e: any) => {
@@ -314,12 +322,43 @@ export default function App() {
       setShowLogin(true);
     };
 
+    const handleTutorialContextChange = (e: Event) => {
+      const detail = (e as CustomEvent<TutorialContextChangeDetail>).detail;
+      if (!detail?.tab) return;
+      setSubContextByTab((prev) =>
+        prev[detail.tab] === detail.subContext ? prev : { ...prev, [detail.tab]: detail.subContext }
+      );
+    };
+
+    const handleOpenTutorialGuide = (e: Event) => {
+      const detail = (e as CustomEvent<OpenTutorialGuideDetail>).detail;
+      if (!detail?.scriptKey || !TUTORIAL_SCRIPTS[detail.scriptKey]) return;
+      setIsTutorialGlowActive(false);
+      setTutorialOverrideKey(detail.scriptKey);
+      setTutorialModalLayer(Boolean(detail.modalLayer));
+      if (detail.topicKeys && detail.topicKeys.length > 0) {
+        const mapped: TutorialTopicOption[] = detail.topicKeys
+          .filter((k) => Boolean(TUTORIAL_SCRIPTS[k]))
+          .map((k) => ({
+            key: k,
+            label: TUTORIAL_SCRIPTS[k].shortTitle || TUTORIAL_SCRIPTS[k].pageTitle,
+            group: TUTORIAL_SCRIPTS[k].group === 'header' ? 'header' : 'page',
+          }));
+        setTutorialCustomTopics(mapped);
+      } else {
+        setTutorialCustomTopics(null);
+      }
+      setIsTutorialActive(true);
+    };
+
     window.addEventListener('open-subscription-modal', handleOpenSub);
     window.addEventListener('open_subscription_modal', handleOpenSub);
     window.addEventListener('open-byok-modal', handleOpenByok);
     window.addEventListener('byok_key_updated', handleByokUpdated);
     window.addEventListener('switch-tab', handleSwitchTab);
     window.addEventListener('request-login-modal', handleRequestLoginEvent);
+    window.addEventListener(TUTORIAL_CONTEXT_EVENT, handleTutorialContextChange);
+    window.addEventListener(OPEN_TUTORIAL_EVENT, handleOpenTutorialGuide);
     return () => {
       window.removeEventListener('open-subscription-modal', handleOpenSub);
       window.removeEventListener('open_subscription_modal', handleOpenSub);
@@ -327,6 +366,8 @@ export default function App() {
       window.removeEventListener('byok_key_updated', handleByokUpdated);
       window.removeEventListener('switch-tab', handleSwitchTab);
       window.removeEventListener('request-login-modal', handleRequestLoginEvent);
+      window.removeEventListener(TUTORIAL_CONTEXT_EVENT, handleTutorialContextChange);
+      window.removeEventListener(OPEN_TUTORIAL_EVENT, handleOpenTutorialGuide);
     };
   }, []);
 
@@ -354,12 +395,15 @@ export default function App() {
   }, [currentUser]);
 
   const currentTierConfig = subState ? TIER_CONFIGS[subState.tier] : TIER_CONFIGS.FREE;
+  const hasLifetimeAllPages = Boolean(subState?.lifetimeAllPages);
+  const hasLifetimeByok = Boolean(subState?.lifetimeByokUnlimited);
   const isFreeTier = !subState || subState.tier === 'FREE';
-  const isTabAllowedByTier = currentTierConfig.allowedTabs.includes(activeTab);
-  
+  const hasFullPageAccess = !isFreeTier || hasLifetimeAllPages;
+  const isTabAllowedByTier = hasLifetimeAllPages || currentTierConfig.allowedTabs.includes(activeTab);
+
   // Free tier can access lessons (คลังศัพท์), flashcards, vocab (คัดศัพท์), vocab_exam (สอบศัพท์), and vocab_games (เกมคำศัพท์) in both CN and EN!
-  // Only mocktests (ระบบจำลองสอบ) and exercises (บทเรียน)/exams (ข้อสอบ) in English (EN) require a paid plan.
-  const isLanguageAllowedForFree = !isFreeTier || activeLang === 'CN' || (activeTab !== 'exercises' && activeTab !== 'exams');
+  // Only mocktests (ระบบจำลองสอบ) and exercises (บทเรียน)/exams (ข้อสอบ) in English (EN) require a paid plan or lifetimeAllPages.
+  const isLanguageAllowedForFree = hasFullPageAccess || activeLang === 'CN' || (activeTab !== 'exercises' && activeTab !== 'exams');
 
   const isSuperAdmin = isSuperAdminEmail(currentUser?.email);
   const isAdmin = isAdminEmail(currentUser?.email);
@@ -374,9 +418,82 @@ export default function App() {
       : (!isAdmin && (!isTabAllowedByTier || !isLanguageAllowedForFree))
   );
 
+  // Subtle 10-second glow nudge on first visit to each tab (no auto-popup ever)
+  useEffect(() => {
+    if (tutorialGlowTimerRef.current) {
+      clearTimeout(tutorialGlowTimerRef.current);
+      tutorialGlowTimerRef.current = null;
+    }
+
+    if (!hasStarted || isTabLocked || activeTab === 'chat' || activeTab === 'admin') {
+      setIsTutorialGlowActive(false);
+      return;
+    }
+
+    if (!hasVisitedTutorialTab(activeTab)) {
+      markTutorialTabVisited(activeTab);
+      setIsTutorialGlowActive(true);
+      tutorialGlowTimerRef.current = setTimeout(() => {
+        setIsTutorialGlowActive(false);
+        tutorialGlowTimerRef.current = null;
+      }, 10000);
+    } else {
+      setIsTutorialGlowActive(false);
+    }
+
+    return () => {
+      if (tutorialGlowTimerRef.current) {
+        clearTimeout(tutorialGlowTimerRef.current);
+        tutorialGlowTimerRef.current = null;
+      }
+    };
+  }, [activeTab, hasStarted, isTabLocked]);
+
+  // Resolve current page's context-aware tutorial script & switcher topics
+  const resolvedTutorial = resolveTutorialTopics(
+    isTabLocked ? 'locked' : activeTab,
+    activeLang,
+    subContextByTab[activeTab]
+  );
+  const activeTutorialKey = tutorialOverrideKey || resolvedTutorial.defaultKey;
+  const activeTutorialScript = TUTORIAL_SCRIPTS[activeTutorialKey];
+  const activeTutorialTopics = tutorialCustomTopics || resolvedTutorial.topics;
+
+  // Auto-close modal-layer tutorial if the owning modal closes or navigates away
+  useEffect(() => {
+    if (!isTutorialActive || !tutorialModalLayer) return;
+    const isSubGuide = Boolean(tutorialOverrideKey?.startsWith('modal_subscription'));
+    const isByokGuide = Boolean(tutorialOverrideKey?.startsWith('modal_byok'));
+    const isPlanGuide = Boolean(tutorialOverrideKey?.startsWith('modal_learning_plan'));
+
+    const ownerClosed =
+      (isSubGuide && !showSubModal) ||
+      (isByokGuide && !showByokModal) ||
+      (isPlanGuide && !showLearningPlan) ||
+      (!showSubModal && !showByokModal && !showLearningPlan);
+
+    if (ownerClosed) {
+      setIsTutorialActive(false);
+      setTutorialOverrideKey(null);
+      setTutorialModalLayer(false);
+      setTutorialCustomTopics(null);
+    }
+  }, [
+    isTutorialActive,
+    tutorialModalLayer,
+    tutorialOverrideKey,
+    showSubModal,
+    showByokModal,
+    showLearningPlan,
+  ]);
+
   const handleInstallClick = async () => {
     if (!deferredPrompt) {
-      alert("เบราว์เซอร์นี้ไม่รองรับการติดตั้งแอปโดยตรงผ่านปุ่มนี้ หรือคุณได้ติดตั้งแอปนี้แล้ว (หากใช้งาน iOS/Safari ให้กดปุ่ม Share ที่แถบด้านล่างแล้วเลือก 'Add to Home Screen' แทน)");
+      await showAlert({
+        title: 'การติดตั้งแอปพลิเคชัน',
+        message: "เบราว์เซอร์นี้ไม่รองรับการติดตั้งแอปโดยตรงผ่านปุ่มนี้ หรือคุณได้ติดตั้งแอปนี้แล้ว (หากใช้งาน iOS/Safari ให้กดปุ่ม Share ที่แถบด้านล่างแล้วเลือก 'Add to Home Screen' แทน)",
+        tone: 'info',
+      });
       return;
     }
     deferredPrompt.prompt();
@@ -419,7 +536,12 @@ export default function App() {
       {/* ── LEARNING PLAN MODAL ── */}
       <AnimatePresence>
         {showLearningPlan && (
-          <LearningPlanModal onClose={() => setShowLearningPlan(false)} activeLang={activeLang} onNavigate={setActiveTab} />
+          <LearningPlanModal
+            onClose={() => setShowLearningPlan(false)}
+            activeLang={activeLang}
+            onNavigate={setActiveTab}
+            onSelectLang={handleLanguageSelect}
+          />
         )}
       </AnimatePresence>
 
@@ -455,14 +577,25 @@ export default function App() {
           >
             <Crown size={14} className="text-amber-200" />
             <div className="flex flex-col items-start">
-              <span>
+              <span className="flex items-center gap-1">
                 {isSuperAdminEmail(currentUser?.email)
                   ? (subState?.tier === 'ULTRA' ? 'Owner VIP' : `${currentTierConfig.name} (Owner)`)
                   : isAdminEmail(currentUser?.email)
                   ? 'Starter Plan (Admin)'
+                  : subState?.tier === 'FREE' && hasLifetimeAllPages
+                  ? (hasLifetimeByok ? 'ตลอดชีพครบชุด' : 'ตลอดชีพ (ทุกหน้า)')
                   : currentTierConfig.name}
+                {subState?.billingCycle === 'annual' &&
+                  (subState.tier === 'STARTER' || subState.tier === 'BASIC' || subState.tier === 'PLUS') && (
+                    <span className="px-1 py-0.2 rounded bg-white/20 text-[9px] font-extrabold">รายปี</span>
+                  )}
+                {subState?.tier !== 'FREE' && (hasLifetimeAllPages || hasLifetimeByok) && (
+                  <span className="px-1 py-0.2 rounded bg-emerald-400/25 text-emerald-100 text-[9px] font-extrabold">
+                    +ตลอดชีพ
+                  </span>
+                )}
               </span>
-              {subState?.expiresAt && subState.tier !== 'FREE' && (
+              {subState?.expiresAt && subState.tier !== 'FREE' ? (
                 <span className="text-[9px] text-amber-100 flex items-center gap-1 font-mono">
                   {isSuperAdminEmail(currentUser?.email) ? (
                     subState.tier === 'ULTRA' ? (
@@ -482,7 +615,15 @@ export default function App() {
                     </>
                   )}
                 </span>
-              )}
+              ) : (hasLifetimeAllPages || hasLifetimeByok) ? (
+                <span className="text-[9px] text-amber-100 font-semibold">
+                  {hasLifetimeAllPages && hasLifetimeByok
+                    ? 'ปลดล็อกทุกหน้า + BYOK ตลอดชีพ'
+                    : hasLifetimeAllPages
+                    ? 'ปลดล็อกทุกหน้าตลอดชีพ'
+                    : 'BYOK คอลไม่อั้นตลอดชีพ'}
+                </span>
+              ) : null}
             </div>
             <div className="h-3.5 w-px bg-white/30" />
             <Zap size={14} className="text-amber-200" />
@@ -490,29 +631,40 @@ export default function App() {
           </button>
 
           {/* BYOK (Bring Your Own Key) Button */}
-          <button
-            id="btn-byok-settings"
-            onClick={() => setShowByokModal(true)}
-            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold shadow-sm transition-all hover:scale-105 ${
-              currentUser && hasByok
-                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white border border-emerald-400/40'
-                : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-300'
-            }`}
-            title="ตั้งค่า Gemini API Key ส่วนตัว (BYOK) — ต้องเข้าสู่ระบบด้วย Google ก่อนใช้งาน"
-          >
-            <Key size={14} className={currentUser && hasByok ? "text-emerald-200" : "text-indigo-600"} />
-            <div className="flex flex-col items-start text-left">
-              <span className="hidden sm:inline">
-                {currentUser && hasByok ? 'BYOK: โทรฟรีไม่อั้น' : 'ใส่ API Key (โทรฟรีไม่อั้น)'}
-              </span>
-              <span className="sm:hidden">
-                {currentUser && hasByok ? 'BYOK' : 'API Key'}
-              </span>
-            </div>
-            {currentUser && hasByok && (
-              <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse shrink-0" />
-            )}
-          </button>
+          {(() => {
+            const isRegularAdmin = isAdminEmail(currentUser?.email) && !isSuperAdminEmail(currentUser?.email);
+            const byokRates = getByokCallRates(subState?.tier, isRegularAdmin, hasLifetimeByok);
+            const activeLabel = hasLifetimeByok
+              ? 'BYOK ตลอดชีพ: โทรฟรีไม่อั้น'
+              : byokRates.isCallUnlimited
+              ? 'BYOK: โทรฟรีไม่อั้น'
+              : `BYOK: ${formatByokCallRateShort(byokRates)}`;
+            return (
+              <button
+                id="btn-byok-settings"
+                onClick={() => setShowByokModal(true)}
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold shadow-sm transition-all hover:scale-105 ${
+                  currentUser && hasByok
+                    ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white border border-emerald-400/40'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border border-slate-300'
+                }`}
+                title="ตั้งค่า Gemini API Key ส่วนตัว (BYOK) — ต้องเข้าสู่ระบบด้วย Google ก่อนใช้งาน"
+              >
+                <Key size={14} className={currentUser && hasByok ? "text-emerald-200" : "text-indigo-600"} />
+                <div className="flex flex-col items-start text-left">
+                  <span className="hidden sm:inline">
+                    {currentUser && hasByok ? activeLabel : 'ใส่ API Key (BYOK)'}
+                  </span>
+                  <span className="sm:hidden">
+                    {currentUser && hasByok ? 'BYOK' : 'API Key'}
+                  </span>
+                </div>
+                {currentUser && hasByok && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse shrink-0" />
+                )}
+              </button>
+            );
+          })()}
 
           {/* PWA Install Button */}
           <button
@@ -549,7 +701,7 @@ export default function App() {
             id="btn-study-plan"
             onClick={() => setShowLearningPlan(true)}
             className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 text-xs font-bold shadow-sm hover:bg-indigo-50 transition-all hover:scale-105"
-            title="วางแผนการเรียน 30 วัน"
+            title="วางแผนการเรียน — โค้ชรายวันและแผนที่เส้นทาง"
           >
             <Calendar size={14} />
             <span className="hidden sm:inline">วางแผนการเรียน</span>
@@ -560,8 +712,20 @@ export default function App() {
           {activeTab !== 'chat' && (
             <button
               id="btn-tutorial-guide"
-              onClick={() => setIsTutorialActive(true)}
-              className="flex items-center gap-1.5 text-xs font-black px-2 sm:px-3 py-1.5 rounded-xl transition-all bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 shadow-md shadow-amber-500/20 hover:scale-105"
+              onClick={() => {
+                setIsTutorialGlowActive(false);
+                if (tutorialGlowTimerRef.current) {
+                  clearTimeout(tutorialGlowTimerRef.current);
+                  tutorialGlowTimerRef.current = null;
+                }
+                setTutorialOverrideKey(null);
+                setTutorialModalLayer(false);
+                setTutorialCustomTopics(null);
+                setIsTutorialActive(true);
+              }}
+              className={`flex items-center gap-1.5 text-xs font-black px-2 sm:px-3 py-1.5 rounded-xl transition-all bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 shadow-md shadow-amber-500/20 hover:scale-105 cursor-pointer whitespace-nowrap shrink-0 ${
+                isTutorialGlowActive ? 'tutorial-nudge-glow' : ''
+              }`}
               title="เปิดโหมดแนะนำการใช้งานแบบอินเทอร์แอคทีฟ"
             >
               <Bot size={15} /> <span className="hidden sm:inline">แนะนำการใช้งาน</span><span className="sm:hidden">แนะนำ</span>
@@ -682,17 +846,25 @@ export default function App() {
                   ? 'บทเรียนและข้อสอบภาษาอังกฤษเปิดให้เฉพาะสมาชิก'
                   : 'ปลดล็อคฟีเจอร์นี้ด้วยแพ็กเกจสมาชิก'}
               </h2>
-              <p className="text-sm text-slate-600 max-w-md mb-6">
+              <p className="text-sm text-slate-600 max-w-md mb-6 leading-relaxed">
                 {!isLanguageAllowedForFree
-                  ? 'แพ็กเกจฟรีใช้งานได้เฉพาะบทเรียนและข้อสอบภาษาจีน (CN) เท่านั้น อัปเกรดแพ็กเกจเพื่อเข้าถึงเนื้อหาภาษาอังกฤษ (เริ่มต้น 69 บาท / 30 วัน)'
-                  : 'ฟีเจอร์นี้เปิดให้ใช้งานเฉพาะสมาชิกแพ็กเกจขึ้นไป (เริ่มต้นเพียง 69 บาท / 30 วัน พร้อมรับ 50 เครดิต AI / เดือน)'}
+                  ? 'แพ็กเกจฟรีใช้งานได้เฉพาะบทเรียนและข้อสอบภาษาจีน (CN) เท่านั้น อัปเกรดแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือเลือกปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท) เพื่อเข้าถึงเนื้อหาภาษาอังกฤษครบทั้งหมด'
+                  : 'ฟีเจอร์นี้เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือผู้ถือสิทธิ์ปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)'}
               </p>
-              <button
-                onClick={() => setShowSubModal(true)}
-                className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-lg hover:shadow-xl transition-all flex items-center gap-2 hover:scale-105"
-              >
-                <Crown size={18} /> ดูแพ็กเกจและปลดล็อคใช้งาน
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  onClick={() => { setSubModalTab('tiers'); setShowSubModal(true); }}
+                  className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-lg hover:shadow-xl transition-all flex items-center gap-2 hover:scale-105 cursor-pointer"
+                >
+                  <Crown size={18} /> ดูแพ็กเกจรายเดือน / รายปี
+                </button>
+                <button
+                  onClick={() => { setSubModalTab('lifetime'); setShowSubModal(true); }}
+                  className="px-5 py-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded-2xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <Sparkles size={16} /> ดูแพ็กเกจตลอดชีพ
+                </button>
+              </div>
             </div>
           ) : (
             <AnimatePresence mode="wait">
@@ -955,24 +1127,25 @@ export default function App() {
 
       {/* Interactive Robot Tutorial Engine */}
       <TutorialOverlay
-        steps={TUTORIAL_SCRIPTS[
-          tutorialOverrideKey || (
-          activeTab === 'lessons' && activeLang === 'CN' ? 'lessons_cn' :
-          activeTab === 'exercises' && activeLang === 'CN' ? 'exercises_cn' :
-          activeTab === 'flashcards' && activeLang === 'CN' ? 'flashcards_cn' :
-          activeTab === 'exams' && activeLang === 'CN' ? 'exams_cn' :
-          activeTab === 'mocktests' && activeLang === 'CN' ? 'mocktests_cn' :
-          activeTab === 'call' && activeLang === 'CN' ? 'call_cn' :
-          activeTab
-          )
-        ]?.steps || []}
+        steps={activeTutorialScript?.steps || []}
         isActive={isTutorialActive}
+        activeTopicKey={activeTutorialKey}
+        activeTopicTitle={activeTutorialScript?.shortTitle || activeTutorialScript?.pageTitle}
+        availableTopics={activeTutorialTopics}
+        onSelectTopic={(key) => {
+          if (TUTORIAL_SCRIPTS[key]) {
+            setTutorialOverrideKey(key);
+          }
+        }}
+        zIndexClass={tutorialModalLayer ? 'z-[130]' : 'z-[70]'}
         onClose={() => {
           setIsTutorialActive(false);
           if (tutorialOverrideKey === 'guest_onboarding' && !currentUser && loginPromptState === 'pending') {
             setLoginPromptState('prompting');
           }
-          if (tutorialOverrideKey) setTutorialOverrideKey(null);
+          setTutorialOverrideKey(null);
+          setTutorialModalLayer(false);
+          setTutorialCustomTopics(null);
         }}
       />
 

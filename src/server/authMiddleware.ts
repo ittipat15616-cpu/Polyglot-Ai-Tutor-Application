@@ -1,48 +1,22 @@
 import type { Request, Response, NextFunction } from "express";
-import fs from "fs";
-import path from "path";
 import { initializeApp, getApps, type App } from "firebase-admin/app";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
+import { getFirebaseAppletConfig } from "./firebaseAdmin";
 
 const AUTH_APP_NAME = "polyglot-auth-verifier";
-
-let cachedProjectId: string | null = null;
-
-function resolveFirebaseProjectId(): string {
-  if (cachedProjectId) return cachedProjectId;
-
-  try {
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      if (parsed?.projectId) {
-        cachedProjectId = String(parsed.projectId);
-        return cachedProjectId;
-      }
-    }
-  } catch (err) {
-    console.warn("[AuthMiddleware] Could not read firebase-applet-config.json:", err);
-  }
-
-  if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_PROJECT_ID.trim()) {
-    cachedProjectId = process.env.FIREBASE_PROJECT_ID.trim();
-    return cachedProjectId;
-  }
-
-  cachedProjectId = "polyglot-ai-tuto";
-  return cachedProjectId;
-}
 
 function getAuthVerifierApp(): App {
   const existing = getApps().find((a) => a.name === AUTH_APP_NAME);
   if (existing) return existing;
-  return initializeApp({ projectId: resolveFirebaseProjectId() }, AUTH_APP_NAME);
+  const { projectId } = getFirebaseAppletConfig();
+  return initializeApp({ projectId: projectId || "polyglot-ai-tuto" }, AUTH_APP_NAME);
 }
 
 export interface VerifiedAuthUser {
   uid: string;
   email?: string;
   name?: string;
+  emailVerified: boolean;
 }
 
 /**
@@ -62,6 +36,7 @@ export async function verifyFirebaseIdToken(
       uid: decoded.uid,
       email: decoded.email,
       name: decoded.name,
+      emailVerified: Boolean(decoded.email_verified),
     };
   } catch (err: any) {
     console.warn("[AuthMiddleware] Token verification failed:", err?.code || err?.message || err);
@@ -86,6 +61,9 @@ export async function requireFirebaseAuth(
   res: Response,
   next: NextFunction
 ) {
+  if ((req as any).authUser?.uid) {
+    return next();
+  }
   const token = extractBearerToken(req);
   const user = await verifyFirebaseIdToken(token);
   if (!user) {

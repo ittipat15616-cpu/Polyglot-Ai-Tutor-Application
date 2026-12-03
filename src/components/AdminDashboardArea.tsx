@@ -1,9 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { db, auth } from '../firebase';
-import { collection, getDocs, doc, getDoc, setDoc, query, orderBy } from 'firebase/firestore';
-import { Shield, Users, RefreshCw, Coins, Calendar, CheckCircle, Lock, Crown, Star } from 'lucide-react';
-import { UserSubscriptionState, TIER_CONFIGS, isAdminEmail, isSuperAdminEmail } from '../types/subscription';
-import { getEffectiveSubscriptionState } from '../services/subscriptionService';
+import { Shield, Users, RefreshCw, Coins, CheckCircle, Lock } from 'lucide-react';
+import { UserSubscriptionState } from '../types/subscription';
+import { getFirebaseAuthHeaders } from '../services/authHeaders';
 
 interface UserData {
   uid: string;
@@ -11,6 +9,7 @@ interface UserData {
   displayName: string;
   photoURL: string;
   lastLoginAt: number;
+  role?: 'super_admin' | 'admin' | 'user';
 }
 
 interface UserWithSub extends UserData {
@@ -19,152 +18,86 @@ interface UserWithSub extends UserData {
 
 interface VerifiedSlip {
   transRef: string;
+  extractedRef?: string;
   fileHash: string;
   userId: string;
   userEmail: string;
   userName: string;
   amount: number;
+  packageId?: string;
+  creditsGranted?: number;
   verifiedAt: number;
-  imageUrl?: string; // Optional if we saved url, but slip verification uses local or didn't upload? Let's check slipVerification.ts
+  imageUrl?: string;
 }
 
 export default function AdminDashboardArea() {
   const [users, setUsers] = useState<UserWithSub[]>([]);
   const [slips, setSlips] = useState<VerifiedSlip[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isCheckingAccess, setIsCheckingAccess] = useState(true);
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [showInput, setShowInput] = useState(false);
-  const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   const loadData = async () => {
     setIsLoading(true);
+    setErrorMsg('');
     try {
-      if (!db) return;
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/admin/dashboard', {
+        method: 'GET',
+        headers,
+      });
 
-      // Load Users
-      const usersSnap = await getDocs(collection(db, 'users'));
-      const usersList: UserWithSub[] = [];
-      for (const userDoc of usersSnap.docs) {
-        const data = userDoc.data() as UserData;
-        const uid = data.uid || userDoc.id;
-        if (!uid) continue;
-        
-        const subDocRef = doc(db, 'users', uid, 'subscription', 'current');
-        const subSnap = await getDoc(subDocRef);
-        let userSubState = subSnap.exists() ? (subSnap.data() as UserSubscriptionState) : undefined;
-        if (userSubState) {
-          const { state: effectiveState } = getEffectiveSubscriptionState(userSubState, data.email);
-          userSubState = effectiveState;
-        }
-
-        const isSuperAdmin = data.email && isSuperAdminEmail(data.email);
-        const isAdmin = data.email && isAdminEmail(data.email);
-
-        // Auto-enforce for other Admins (nongrily@gmail.com, weeranan172550@gmail.com):
-        // Starter plan (Admin) lifetime, 0 free credits, must top up themselves
-        if (isAdmin && !isSuperAdmin) {
-          let adminNeedsSync = false;
-          const lifetimeExpiry = Date.now() + 100 * 365 * 24 * 60 * 60 * 1000;
-          if (!userSubState) {
-            userSubState = {
-              tier: 'STARTER',
-              dailyCredits: 0,
-              maxDailyCredits: 0,
-              purchasedCredits: 0,
-              expiresAt: lifetimeExpiry,
-              isTrial: false,
-              chatMessageCount: 0,
-              callSecondsCount: 0,
-            };
-            adminNeedsSync = true;
-          } else {
-            if (userSubState.tier !== 'STARTER') {
-              userSubState.tier = 'STARTER';
-              adminNeedsSync = true;
-            }
-            if (!userSubState.expiresAt || (userSubState.expiresAt - Date.now() < 50 * 365 * 24 * 60 * 60 * 1000)) {
-              userSubState.expiresAt = lifetimeExpiry;
-              adminNeedsSync = true;
-            }
-            if (userSubState.dailyCredits !== 0 || userSubState.maxDailyCredits !== 0) {
-              userSubState.dailyCredits = 0;
-              userSubState.maxDailyCredits = 0;
-              adminNeedsSync = true;
-            }
-            if (userSubState.isTrial) {
-              userSubState.isTrial = false;
-              adminNeedsSync = true;
-            }
-          }
-          if (adminNeedsSync) {
-            await setDoc(subDocRef, { ...userSubState, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-          }
-        }
-
-        // Default initialization for regular accounts if they don't have a record yet
-        if (!isSuperAdmin && !isAdmin) {
-          if (!userSubState) {
-            userSubState = {
-              tier: 'FREE',
-              dailyCredits: 0,
-              maxDailyCredits: 0,
-              purchasedCredits: 0,
-              expiresAt: null,
-              isTrial: false,
-              chatMessageCount: 0,
-              callSecondsCount: 0,
-            };
-            await setDoc(subDocRef, { ...userSubState, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-          }
-        }
-
-        usersList.push({
-          ...data,
-          uid,
-          subState: userSubState
-        });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'ไม่สามารถดึงข้อมูลระบบหลังบ้านได้');
       }
-      // Sort by lastLoginAt desc
-      usersList.sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0));
-      setUsers(usersList);
 
-      // Load Slips
-      const slipsQ = query(collection(db, 'verified_slips'), orderBy('verifiedAt', 'desc'));
-      const slipsSnap = await getDocs(slipsQ);
-      const slipsList = slipsSnap.docs.map(doc => doc.data() as VerifiedSlip);
-      setSlips(slipsList);
-
+      setUsers(Array.isArray(data.users) ? data.users : []);
+      setSlips(Array.isArray(data.slips) ? data.slips : []);
     } catch (e: any) {
       console.error('Error loading admin data', e);
-      setErrorMsg(`Error loading data: ${e.message}`);
+      setErrorMsg(e?.message || 'เกิดข้อผิดพลาดในการดึงข้อมูล');
     } finally {
       setIsLoading(false);
     }
   };
 
-  useEffect(() => {
-    const user = auth.currentUser;
-    if (user && isAdminEmail(user.email)) {
-      setIsUnlocked(true);
+  const checkAccess = async () => {
+    setIsCheckingAccess(true);
+    setErrorMsg('');
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/admin/verify-access', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.granted) {
+        setIsUnlocked(true);
+        setErrorMsg('');
+      } else {
+        setIsUnlocked(false);
+        setErrorMsg(data?.message || 'บัญชีนี้ไม่มีสิทธิ์เข้าถึงระบบหลังบ้าน (เฉพาะเจ้าของหรือแอดมินที่ยืนยันตัวตนแล้วเท่านั้น)');
+      }
+    } catch {
+      setIsUnlocked(false);
+      setErrorMsg('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setIsCheckingAccess(false);
     }
+  };
+
+  useEffect(() => {
+    void checkAccess();
   }, []);
 
   useEffect(() => {
     if (isUnlocked) {
-      loadData();
+      void loadData();
     }
   }, [isUnlocked]);
-
-  const handleUnlock = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password === '115280') {
-      setIsUnlocked(true);
-      setErrorMsg('');
-    } else {
-      setErrorMsg('รหัสผ่านไม่ถูกต้อง');
-    }
-  };
 
   const currentMonthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
   const totalRevenue = slips
@@ -192,37 +125,25 @@ export default function AdminDashboardArea() {
           <Lock size={32} />
         </div>
         <h2 className="text-2xl font-bold text-slate-800 mb-2">Admin Dashboard</h2>
-        <p className="text-slate-500 mb-8 text-center max-w-sm">
-          พื้นที่สำหรับผู้ดูแลระบบ กรุณาระบุรหัสผ่านเพื่อเข้าสู่ระบบหลังบ้าน
+        <p className="text-slate-500 mb-6 text-center max-w-sm">
+          {isCheckingAccess
+            ? 'กำลังตรวจสอบสิทธิ์ผู้ดูแลระบบจากบัญชี Google ของคุณ...'
+            : errorMsg || 'พื้นที่สำหรับเจ้าของและผู้ดูแลระบบที่ยืนยันตัวตนด้วยบัญชี Google แล้วเท่านั้น'}
         </p>
-        
-        {!showInput ? (
-          <button
-            onClick={() => setShowInput(true)}
-            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold transition-all shadow-md hover:shadow-lg"
-          >
-            ใส่รหัสเพื่อปลดล็อค
-          </button>
+
+        {isCheckingAccess ? (
+          <div className="flex items-center justify-center h-12">
+            <RefreshCw size={22} className="animate-spin text-indigo-600" />
+          </div>
         ) : (
-          <form onSubmit={handleUnlock} className="flex flex-col gap-4 w-full max-w-sm">
-            <div className="flex gap-2">
-              <input
-                type="password"
-                placeholder="รหัสผ่าน"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="flex-1 px-4 py-3 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 outline-none transition-all text-center tracking-widest text-lg font-mono"
-                autoFocus
-              />
-              <button
-                type="submit"
-                className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold transition-all shadow-md hover:shadow-lg shrink-0"
-              >
-                ส่ง
-              </button>
-            </div>
-            {errorMsg && <p className="text-red-500 text-xs text-center">{errorMsg}</p>}
-          </form>
+          <button
+            type="button"
+            onClick={() => void checkAccess()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold transition-all shadow-sm cursor-pointer"
+          >
+            <RefreshCw size={16} />
+            <span>ตรวจสอบสิทธิ์อีกครั้ง</span>
+          </button>
         )}
       </div>
     );
@@ -237,7 +158,7 @@ export default function AdminDashboardArea() {
           </div>
           <div>
             <h2 className="text-xl font-bold text-slate-800">Admin Dashboard</h2>
-            <p className="text-sm text-slate-500">Owner Access Only</p>
+            <p className="text-sm text-slate-500">Owner &amp; Admin Access</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
@@ -245,7 +166,7 @@ export default function AdminDashboardArea() {
             <Coins size={18} />
             <span className="font-semibold text-sm">ยอดรวมเดือนนี้: ฿{totalRevenue.toLocaleString()}</span>
           </div>
-          <button 
+          <button
             onClick={loadData}
             disabled={isLoading}
             className="p-2 bg-white border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
@@ -269,7 +190,7 @@ export default function AdminDashboardArea() {
           </div>
         ) : (
           <div className="space-y-8">
-            
+
             {/* Users Table */}
             <section>
               <h3 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
@@ -289,8 +210,8 @@ export default function AdminDashboardArea() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {users.map(u => {
-                      const isSuperAdminUser = isSuperAdminEmail(u.email);
-                      const isAdminUser = isAdminEmail(u.email);
+                      const isSuperAdminUser = u.role === 'super_admin';
+                      const isAdminUser = u.role === 'admin';
                       return (
                         <tr key={u.uid} className={`hover:bg-slate-50 ${isSuperAdminUser ? 'bg-amber-50/40' : isAdminUser ? 'bg-purple-50/30' : ''}`}>
                           <td className="px-4 py-3">
@@ -320,17 +241,37 @@ export default function AdminDashboardArea() {
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            {isSuperAdminUser ? (
-                              <span className="bg-gradient-to-r from-amber-100 to-yellow-100 text-amber-900 border border-amber-300 px-2 py-1 rounded-md text-xs font-bold">
-                                Owner VIP
-                              </span>
-                            ) : isAdminUser ? (
-                              <span className="bg-gradient-to-r from-blue-100 to-indigo-100 text-indigo-900 border border-blue-300 px-2 py-1 rounded-md text-xs font-bold">
-                                STARTER (Admin)
-                              </span>
-                            ) : (
-                              getTierBadge(u.subState?.tier || 'FREE')
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isSuperAdminUser ? (
+                                <span className="bg-gradient-to-r from-amber-100 to-yellow-100 text-amber-900 border border-amber-300 px-2 py-1 rounded-md text-xs font-bold">
+                                  Owner VIP
+                                </span>
+                              ) : isAdminUser ? (
+                                <span className="bg-gradient-to-r from-blue-100 to-indigo-100 text-indigo-900 border border-blue-300 px-2 py-1 rounded-md text-xs font-bold">
+                                  STARTER (Admin)
+                                </span>
+                              ) : (
+                                <>
+                                  {getTierBadge(u.subState?.tier || 'FREE')}
+                                  {u.subState?.billingCycle === 'annual' &&
+                                    (u.subState.tier === 'STARTER' || u.subState.tier === 'BASIC' || u.subState.tier === 'PLUS') && (
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                                        รายปี
+                                      </span>
+                                    )}
+                                </>
+                              )}
+                              {u.subState?.lifetimeAllPages && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                  ตลอดชีพทุกหน้า
+                                </span>
+                              )}
+                              {u.subState?.lifetimeByokUnlimited && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                  BYOK ตลอดชีพ
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-slate-600">
                             {u.subState ? (
@@ -406,7 +347,7 @@ export default function AdminDashboardArea() {
                           ฿{s.amount.toLocaleString()}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-slate-400">
-                          {s.transRef}
+                          {s.extractedRef || s.transRef}
                         </td>
                       </tr>
                     ))}

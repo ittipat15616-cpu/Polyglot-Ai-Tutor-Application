@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
 import AnnotationToolbar, { AnnotationState } from './AnnotationToolbar';
 import AnnotatableImage from './AnnotatableImage';
 import { getFirebaseStorageUrl, getFirebaseStorageUrlAsync } from '../utils/firebaseStorage';
@@ -22,7 +21,7 @@ interface DocumentGalleryProps {
 import manifestData from '../data/image_manifest.json';
 
 export default function DocumentGallery({ 
-  type, folder, prefix, hideLastNPages = 0, maxPagesToKeep, specificPagesToKeep, cropLastPageHalf = false, hideDownload = true, prependNode, enableAnnotation = false
+  type, folder, prefix, hideLastNPages = 0, maxPagesToKeep, specificPagesToKeep, cropLastPageHalf = false, prependNode, enableAnnotation = false
 }: DocumentGalleryProps) {
   const [images, setImages] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -109,28 +108,6 @@ export default function DocumentGallery({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type, folder, prefix, hideLastNPages, maxPagesToKeep, specificPagesToKeep ? specificPagesToKeep.join(',') : '']);
 
-  const handleDownload = async (url: string, index: number) => {
-    try {
-      // Fetch as blob to bypass cross-origin download restrictions
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('Network response was not ok');
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = `${prefix}_page_${index + 1}.jpg`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      
-      window.URL.revokeObjectURL(blobUrl);
-    } catch (error) {
-      console.error('Download failed, falling back to open:', error);
-      window.open(url, '_blank');
-    }
-  };
-
   if (loading) {
     return (
       <div className="w-full h-full flex items-center justify-center bg-gray-50">
@@ -159,7 +136,7 @@ export default function DocumentGallery({
     <div className="w-full h-full flex flex-col bg-gray-100 relative">
       {enableAnnotation && (
         <div className="fixed bottom-24 right-4 z-50 pointer-events-none flex flex-col items-end">
-          <div className="pointer-events-auto shadow-lg rounded-full">
+          <div id="tutorial-doc-annotation-toolbar" className="pointer-events-auto shadow-lg rounded-full">
             <AnnotationToolbar 
               state={annotationState} 
               onChange={setAnnotationState} 
@@ -197,16 +174,6 @@ export default function DocumentGallery({
                 <div className="absolute top-4 left-4 bg-black/60 backdrop-blur-sm text-white px-3 py-1 rounded-full text-xs font-bold z-10">
                   หน้าที่ {idx + 1} {isLastPageCropped ? '(โจทย์ส่วนบน)' : ''}
                 </div>
-
-                {!hideDownload && (
-                  <button
-                    onClick={() => handleDownload(url, idx)}
-                    className="absolute top-20 right-4 bg-white/90 hover:bg-white text-gray-700 hover:text-indigo-600 p-2 rounded-full shadow-md transition-all opacity-0 group-hover:opacity-100 z-10"
-                    title="ดาวน์โหลดภาพหน้านี้"
-                  >
-                    <Download size={16} />
-                  </button>
-                )}
               </div>
             );
           })}

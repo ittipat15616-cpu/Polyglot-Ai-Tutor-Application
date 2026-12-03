@@ -1,5 +1,82 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Core user profile and active single-device session pointer (strictly excludes BYOK secrets).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "lastLoginAt": { "type": "number" },
+        "currentSessionId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid"]
+    },
+    "UserSubscription": {
+      "title": "User Subscription & Credits",
+      "description": "Server-authoritative membership tier, expiration, monthly credits, and purchased top-up credits.",
+      "type": "object",
+      "properties": {
+        "tier": { "type": "string", "enum": ["FREE", "TESTING", "STARTER", "BASIC", "PLUS", "PRO", "PREMIUM", "ULTRA"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "dailyCredits": { "type": "number" },
+        "maxDailyCredits": { "type": "number" },
+        "purchasedCredits": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "nextCreditResetAt": { "type": "number" },
+        "lastCreditResetAt": { "type": "number" },
+        "isTrial": { "type": "boolean" },
+        "hasReceivedTestingTrial": { "type": "boolean" },
+        "byokUploadCount": { "type": "number" },
+        "trialUnavailableOnDevice": { "type": "boolean" },
+        "lifetimeAllPages": { "type": "boolean" },
+        "lifetimeByokUnlimited": { "type": "boolean" },
+        "lifetimePurchasedAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["tier"]
+    },
+    "TrialDeviceClaim": {
+      "title": "Trial Device Claim",
+      "description": "Server-only hashed device registry ensuring only the first account per device receives the 1-month Testing trial.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["cookie", "device", "hw"] },
+        "firstUid": { "type": "string", "maxLength": 128 },
+        "claimedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "backfilled": { "type": "boolean" }
+      },
+      "required": ["kind", "firstUid", "claimedAt"]
+    },
+    "ByokSecret": {
+      "title": "BYOK Private API Key",
+      "description": "Owner-only private Gemini API key (admins explicitly denied).",
+      "type": "object",
+      "properties": {
+        "apiKey": { "type": "string", "maxLength": 256 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["updatedAt"]
+    },
+    "VerifiedSlip": {
+      "title": "Verified Payment Slip Record",
+      "description": "Server-verified PromptPay slip metadata for duplicate prevention and auditing (strict PII isolation).",
+      "type": "object",
+      "properties": {
+        "transRef": { "type": "string", "maxLength": 160 },
+        "fileHash": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "userName": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "packageId": { "type": "string", "maxLength": 64 },
+        "verifiedAt": { "type": "number" }
+      },
+      "required": ["transRef", "fileHash", "userId", "amount", "verifiedAt"]
+    },
     "UserProgress": {
       "title": "User Progress",
       "description": "Stores user learning progress.",
@@ -44,7 +121,7 @@
     },
     "UserMemory": {
       "title": "User Memory",
-      "description": "Stores user learning profile, preferences and facts across chat and call.",
+      "description": "Stores user learning profile, preferences and facts across chat and call per language.",
       "type": "object",
       "properties": {
         "memories": {
@@ -54,6 +131,27 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["memories"]
+    },
+    "LiveCallHistory": {
+      "title": "Live Call History",
+      "description": "Stores recent voice/video tutor dialogue turns per language for cross-call continuity.",
+      "type": "object",
+      "properties": {
+        "lang": { "type": "string", "enum": ["EN", "CN", "TH"] },
+        "dialogue": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": { "type": "string", "enum": ["user", "model"] },
+              "text": { "type": "string" }
+            },
+            "required": ["role", "text"]
+          }
+        },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["lang", "dialogue", "updatedAt"]
     },
     "LearningPlan": {
       "title": "Learning Plan",
@@ -311,6 +409,29 @@
         "createdAt": { "type": "number" }
       },
       "required": ["id", "lang", "level", "category", "title", "titleTh", "sentences", "vocab", "quiz"]
+    },
+    "AiCallHistoryEntry": {
+      "title": "AI Call History Entry",
+      "description": "Persisted record of an AI Video Call across all 4 modes (free_talk, roleplay, duo_studio, classroom), including date/time, transcript, and optional study sheet (capped at latest 100 calls).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["free_talk", "roleplay", "duo_studio", "classroom"] },
+        "lang": { "type": "string", "enum": ["EN", "CN", "TH"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "startedAt": { "type": "number" },
+        "endedAt": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "participantSummary": { "type": "string", "maxLength": 200 },
+        "docFileName": { "type": "string", "maxLength": 140 },
+        "coveredTopics": { "type": "array" },
+        "keywords": { "type": "array" },
+        "transcript": { "type": "array" },
+        "studySheet": { "type": "object" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "mode", "lang", "title", "startedAt", "endedAt", "durationSeconds", "participantSummary", "coveredTopics", "keywords", "transcript", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -326,11 +447,17 @@
       },
       "description": "User chat sessions for AI tutors."
     },
-    "/users/{userId}/memory/global": {
+    "/users/{userId}/memory/{lang}": {
       "schema": {
         "$ref": "#/entities/UserMemory"
       },
-      "description": "User learning profile and general memories."
+      "description": "User learning profile and per-language tutor memories (EN, CN, TH, or legacy global)."
+    },
+    "/users/{userId}/live_history/{lang}": {
+      "schema": {
+        "$ref": "#/entities/LiveCallHistory"
+      },
+      "description": "Recent voice/video call dialogue history per language for seamless tutor continuity."
     },
     "/users/{userId}/learning_plans/{planId}": {
       "schema": {
@@ -410,11 +537,47 @@
       },
       "description": "User reading completion status and best quiz scores for Graded Reading Studio stories."
     },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Core user profile and session ID (never stores BYOK keys)."
+    },
+    "/users/{userId}/subscription/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserSubscription"
+      },
+      "description": "Server-authoritative subscription state and credits (owner read-only, server/admin write)."
+    },
+    "/users/{userId}/settings/byok": {
+      "schema": {
+        "$ref": "#/entities/ByokSecret"
+      },
+      "description": "Owner-only private BYOK Gemini API key (admins cannot read or write)."
+    },
+    "/verified_slips/{transRef}": {
+      "schema": {
+        "$ref": "#/entities/VerifiedSlip"
+      },
+      "description": "Server-verified PromptPay slip audit log (strictly restricted to slip owner or verified admin)."
+    },
     "/users/{userId}/reading_custom/{articleId}": {
       "schema": {
         "$ref": "#/entities/ReadingCustomArticle"
       },
       "description": "User-pasted custom reading articles saved for unlimited free re-reading."
+    },
+    "/users/{userId}/ai_call_history/{callId}": {
+      "schema": {
+        "$ref": "#/entities/AiCallHistoryEntry"
+      },
+      "description": "User AI Video Call history across all 4 call modes with date/time, transcript, and study sheets (latest 100 retained)."
+    },
+    "/trial_device_claims/{claimHash}": {
+      "schema": {
+        "$ref": "#/entities/TrialDeviceClaim"
+      },
+      "description": "Server-only hashed device claim registry (client read/write denied) preventing duplicate 1-month free trials on the same device."
     }
   }
 }

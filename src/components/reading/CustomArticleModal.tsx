@@ -8,13 +8,14 @@ import {
   saveCustomArticle,
 } from '../../services/readingService';
 import {
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
   getByokQuotaStatus,
   getStoredByokKey,
   syncByokDailyUsageWithFirestore,
 } from '../../services/byokService';
 import {
-  deductCredit,
+  applyServerSubscriptionSnapshot,
   getTotalCredits,
   loadUserSubscription,
 } from '../../services/subscriptionService';
@@ -100,6 +101,11 @@ export default function CustomArticleModal({
       });
 
       if (result.error || !result.story) {
+        if (result.subscription) {
+          applyServerSubscriptionSnapshot(result.subscription);
+        } else if (mode === 'credits') {
+          void loadUserSubscription(true);
+        }
         if (result.authRequired) {
           setIsSignedIn(false);
           setErrorMsg(result.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI วิเคราะห์บทความส่วนตัวครับ');
@@ -116,12 +122,20 @@ export default function CustomArticleModal({
         return;
       }
 
-      // Deduct quota/credits ONLY after successful analysis
+      // Sync authoritative server quota/credits immediately after successful analysis
       if (mode === 'byok') {
-        await consumeByokFreeQuota('reading_analyze');
+        if (result.byokUsage) {
+          applyServerByokUsageSnapshot(result.byokUsage);
+        } else {
+          await consumeByokFreeQuota('reading_analyze');
+        }
         setQuotaStatus(getByokQuotaStatus('reading_analyze'));
       } else {
-        await deductCredit(CREDIT_COST);
+        if (result.subscription) {
+          applyServerSubscriptionSnapshot(result.subscription);
+        } else {
+          await loadUserSubscription(true);
+        }
       }
 
       const saved = await saveCustomArticle(result.story);

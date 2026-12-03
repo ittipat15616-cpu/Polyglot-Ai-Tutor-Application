@@ -199,7 +199,10 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Control Bar */}
-      <div className="bg-white border border-indigo-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div
+        id="tutorial-translate-photo-controls"
+        className="bg-white border border-indigo-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
+      >
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="text-xs font-bold text-slate-500 mr-1">ประเภทภาพ:</span>
           {CONTEXT_OPTIONS.map((opt) => {
@@ -266,7 +269,10 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
       {/* Split Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Left: Image Upload / Preview */}
-        <div className="bg-white border border-indigo-100 rounded-2xl p-4 flex flex-col justify-between gap-4 min-h-[300px]">
+        <div
+          id="tutorial-translate-photo-upload"
+          className="bg-white border border-indigo-100 rounded-2xl p-4 flex flex-col justify-between gap-4 min-h-[300px]"
+        >
           {previewUrl ? (
             <div className="space-y-3 flex-1 flex flex-col">
               <div className="relative rounded-xl overflow-hidden bg-slate-950/5 border border-slate-200 flex-1 flex items-center justify-center max-h-[380px]">
@@ -355,7 +361,10 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
         </div>
 
         {/* Right: OCR Translation Results */}
-        <div className="bg-indigo-50/30 border border-indigo-100 rounded-2xl p-4 flex flex-col gap-3 min-h-[300px]">
+        <div
+          id="tutorial-translate-photo-result"
+          className="bg-indigo-50/30 border border-indigo-100 rounded-2xl p-4 flex flex-col gap-3 min-h-[300px]"
+        >
           <div className="flex items-center justify-between pb-2.5 border-b border-indigo-100/80">
             <span className="text-xs font-bold text-indigo-900">
               ผลลัพธ์การอ่านและแปลภาพ

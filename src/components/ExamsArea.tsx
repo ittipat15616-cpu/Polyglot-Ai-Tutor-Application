@@ -390,6 +390,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
               <div className="flex items-center gap-2">
                 
                 <button 
+                  id="tutorial-cn-exam-fullscreen-btn"
                   onClick={() => setIsFullscreen(true)}
                   className="flex items-center gap-2 text-sm bg-indigo-50 text-indigo-600 hover:bg-indigo-100 px-4 py-2 rounded-lg font-medium transition-colors"
                 >
@@ -674,7 +675,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
         <div className="flex flex-col h-full w-full max-w-4xl mx-auto">
           {/* Resume Exam Banner */}
           {bookmark && bookmark.data && (
-            <div className="mb-6 bg-gradient-to-r from-rose-600 via-pink-700 to-amber-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+            <div id="tutorial-exam-resume-banner" className="mb-6 bg-gradient-to-r from-rose-600 via-pink-700 to-amber-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
               <div className="flex items-center gap-3.5">
                 <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
                   <Bookmark className="text-amber-300" size={22} />
@@ -718,6 +719,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
             </button>
   
             <button
+              id="tutorial-cn-exam-hskk"
               onClick={() => setSelectedExamType('HSKK')}
               className="bg-white border border-gray-200 rounded-3xl p-8 flex flex-col items-start gap-4 hover:border-orange-500 hover:shadow-lg transition-all text-left"
             >
@@ -779,7 +781,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
     <div className="flex flex-col h-full w-full max-w-4xl mx-auto">
       {/* Resume Exam Banner */}
       {bookmark && bookmark.data && (
-        <div className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+        <div id="tutorial-exam-resume-banner" className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
               <Bookmark className="text-amber-300" size={22} />
@@ -823,6 +825,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
         </button>
 
         <button
+          id="tutorial-exam-toeic-card"
           onClick={() => handleCategorySelect('TOEIC')}
           className="bg-white border border-gray-200 rounded-3xl p-8 flex flex-col items-start gap-4 hover:border-blue-500 hover:shadow-lg transition-all text-left"
         >

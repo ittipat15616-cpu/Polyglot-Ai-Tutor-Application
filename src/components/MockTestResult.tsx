@@ -127,7 +127,7 @@ export default function MockTestResult({ structure, resultData, usedByok, byokQu
                       <AlertCircle className="text-indigo-500 shrink-0 mt-0.5" size={20} />
                       <div>
                         <span className="font-bold text-indigo-800 mb-2 block">คำอธิบายจาก AI:</span>
-                        <div dangerouslySetInnerHTML={{ __html: res.explanationThai.replace(/\n/g, '<br />') }} />
+                        <div className="whitespace-pre-line">{res.explanationThai}</div>
                       </div>
                     </div>
                   </div>

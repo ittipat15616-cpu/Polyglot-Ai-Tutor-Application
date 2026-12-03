@@ -4,7 +4,7 @@ import { auth } from '../firebase';
 import { openLoginModal } from '../services/authHeaders';
 import { saveMockTestResult } from '../services/userPersistence';
 import { logMistakesBatch } from '../services/mistakeService';
-import { deductCredit } from '../services/subscriptionService';
+import { applyServerSubscriptionSnapshot, deductCredit, loadUserSubscription } from '../services/subscriptionService';
 import {
   consumeByokFreeQuota,
   getByokQuotaStatus,
@@ -140,6 +140,14 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
         setByokQuota(getByokQuotaStatus('mock_test'));
         setUsedByokInResult(true);
       } else {
+        if (needsAi) {
+          const serverSub = (resultData as any)?.subscription;
+          if (serverSub) {
+            applyServerSubscriptionSnapshot(serverSub);
+          } else {
+            void loadUserSubscription(true);
+          }
+        }
         setUsedByokInResult(false);
       }
 
@@ -176,6 +184,13 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
       }
     } catch (err: any) {
       console.error(err);
+      if (needsAi && !shouldTryByok) {
+        void loadUserSubscription(true);
+      }
+      if (err?.status === 402 || err?.insufficientCredits) {
+        setFallbackModal({ open: true, reason: 'insufficient_credits' });
+        return;
+      }
       if (err?.authRequired || (err?.status === 401 && !err?.byokInvalidKey)) {
         setNeedsLogin(true);
         setErrorBanner(err?.message || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI ตรวจข้อสอบ');

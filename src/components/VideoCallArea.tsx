@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { Mic, MicOff, Video, VideoOff, PhoneOff, Phone, Edit3, Type, Settings2, PlayCircle, Loader2, RefreshCcw, MonitorUp, MonitorOff, Plus, Minus, ImagePlus, Trash2, ChevronLeft, ChevronRight, Maximize2, Minimize2, Clock, Key, X, Sparkles, FileText, ZoomIn, ZoomOut, RotateCcw, CheckCircle2, Circle, Compass, HelpCircle, MapPin, MessageSquare, Volume1, Award } from 'lucide-react';
+import { Mic, MicOff, Video, VideoOff, PhoneOff, Phone, Edit3, Type, Settings2, PlayCircle, Loader2, RefreshCcw, MonitorUp, MonitorOff, Plus, Minus, ImagePlus, Trash2, ChevronLeft, ChevronRight, Maximize2, Minimize2, Clock, Key, X, Sparkles, FileText, ZoomIn, ZoomOut, RotateCcw, CheckCircle2, Circle, Compass, HelpCircle, MapPin, MessageSquare, Volume1, Award, Users, GraduationCap } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import HanziWriter from 'hanzi-writer';
 import { Document, Page, pdfjs } from 'react-pdf';
@@ -8,9 +8,12 @@ import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { deductCredit, loadUserSubscription, getTotalCredits } from '../services/subscriptionService';
+import { applyServerSubscriptionSnapshot, loadUserSubscription, getTotalCredits } from '../services/subscriptionService';
 import {
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
+  formatByokCallRateShort,
+  formatByokUploadRateShort,
   getByokCallRates,
   getByokQuotaStatus,
   getStoredByokKey,
@@ -19,6 +22,7 @@ import {
 import { getFirebaseAuthHeaders, getFirebaseIdToken, openLoginModal } from '../services/authHeaders';
 import { isAdminEmail, isSuperAdminEmail } from '../types/subscription';
 import { emitAppLiveTranscript } from '../services/appSpeechBus';
+import { showAlert } from './AppDialogProvider';
 import {
   loadAllRoleplayProgress,
   saveRoleplayMissionProgress,
@@ -39,6 +43,42 @@ import { RoleplayReportModal } from './roleplay/RoleplayReportModal';
 import { playObjectiveChime } from './roleplay/ttsHelper';
 import InsufficientCreditsModal from './InsufficientCreditsModal';
 import ByokQuotaFallbackModal, { QuotaFallbackReason } from './ByokQuotaFallbackModal';
+import { DuoStudioArea } from './DuoStudioArea';
+import { ClassroomStudioArea } from './ClassroomStudioArea';
+import { DualDevicePersonaConfig } from '../data/duoScenarios';
+import {
+  extractPdfPageText,
+  getSavedPdfPage,
+  savePdfPageBookmark,
+} from '../utils/documentUploadHelper';
+import {
+  attachStudySheetToCallHistory,
+  saveCallHistoryEntry,
+} from '../services/callHistoryService';
+import type { CallHistoryStudySheet } from '../types/callHistory';
+import { emitTutorialContext } from '../utils/tutorialContext';
+
+function buildRoleplayStudySheet(
+  mission: RoleplayMission,
+  data: RoleplayReportData
+): CallHistoryStudySheet {
+  const objLines = (data.objectivesText || mission.objectives || []).map(
+    (txt, idx) => `${data.completedObjectives?.[idx] ? 'ผ่าน' : 'ยังไม่ครบ'}: ${txt}`
+  );
+  const improvementLines = (data.improvements || []).map(
+    (imp) => `พูดว่า "${imp.said}" → ปรับให้เป็นธรรมชาติขึ้น: "${imp.better}" (${imp.explanationTh})`
+  );
+  const stars = Math.max(0, Math.min(3, Number(data.stars) || 0));
+  return {
+    title: `${mission.titleTh} (${data.overallScore}/100 · ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)})`,
+    overview: data.summaryTh || `สรุปผลภารกิจ ${mission.titleTh} คะแนนรวม ${data.overallScore}/100`,
+    keyTakeaways: [...objLines, ...improvementLines].slice(0, 12),
+    vocabularyOrTerms: (data.keyVocab || []).map((v) => ({
+      term: v.pinyin ? `${v.word} (${v.pinyin})` : v.word,
+      meaning: v.meaningTh,
+    })),
+  };
+}
 
 export type AvatarState = 
   | 'idle'
@@ -211,21 +251,37 @@ export default function VideoCallArea({
   const [docImageBase64, setDocImageBase64] = useState<string | null>(null);
   const [docImageError, setDocImageError] = useState(false);
   
-  // PDF States
+  // PDF States (Unlimited pages on-demand + Auto-Resume Bookmark + Voice Slide Control)
   const [docPdfFile, setDocPdfFile] = useState<File | string | null>(null);
   const [docPdfPage, setDocPdfPage] = useState<number>(1);
   const [docPdfInputPage, setDocPdfInputPage] = useState<string>('1');
   const [docPdfNumPages, setDocPdfNumPages] = useState<number>(0);
+  const [pdfResumeNotice, setPdfResumeNotice] = useState<number | null>(null);
   const [isPdfFullscreen, setIsPdfFullscreen] = useState(false);
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfPageContainerRef = useRef<HTMLDivElement | null>(null);
   const lastDocImagePayloadRef = useRef<{ data: string; mimeType: string } | null>(null);
+  const docPdfFileRef = useRef<File | string | null>(null);
+  const docPdfPageRef = useRef<number>(1);
+  const docPdfNumPagesRef = useRef<number>(0);
+  const cachedPdfDocRef = useRef<{ source: File | string; pdf: any } | null>(null);
+
+  useEffect(() => { docPdfFileRef.current = docPdfFile; }, [docPdfFile]);
+  useEffect(() => { docPdfPageRef.current = docPdfPage; }, [docPdfPage]);
+  useEffect(() => { docPdfNumPagesRef.current = docPdfNumPages; }, [docPdfNumPages]);
 
   const goToPdfPage = (targetPage: number) => {
-    if (!docPdfNumPages) return;
-    const clamped = Math.max(1, Math.min(targetPage, docPdfNumPages));
+    const total = docPdfNumPagesRef.current || docPdfNumPages;
+    if (!total) return;
+    const clamped = Math.max(1, Math.min(targetPage, total));
+    docPdfPageRef.current = clamped;
     setDocPdfPage(clamped);
     setDocPdfInputPage(String(clamped));
+    setPdfResumeNotice(null);
+    const activeFile = docPdfFileRef.current;
+    if (activeFile instanceof File) {
+      savePdfPageBookmark(activeFile.name, activeFile.size, clamped);
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'doc_page_change', page: clamped }));
     }
@@ -254,8 +310,25 @@ export default function VideoCallArea({
   };
   const clientIdRef = useRef(getOrCreateClientId());
 
+  const [callDurationSeconds, setCallDurationSeconds] = useState(0);
+  const [userSub, setUserSub] = useState<any>(null);
+  const [isByokActive, setIsByokActive] = useState<boolean>(hasActiveByokKey());
+  const isByokActiveRef = useRef(isByokActive);
+  const [isTestingBannerDismissed, setIsTestingBannerDismissed] = useState(false);
+
+  useEffect(() => { isByokActiveRef.current = isByokActive; }, [isByokActive]);
   useEffect(() => { isMicOnRef.current = isMicOn; }, [isMicOn]);
-  useEffect(() => { isVidOnRef.current = isVidOn; }, [isVidOn]);
+  useEffect(() => {
+    const prevVidOn = isVidOnRef.current;
+    isVidOnRef.current = isVidOn;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'video_state', enabled: isVidOn }));
+    }
+    // For non-BYOK credit calls, toggling camera ON/OFF immediately starts a fresh 30s billing cycle
+    if (isCallingRef.current && prevVidOn !== isVidOn && !isByokActiveRef.current) {
+      setCallDurationSeconds(0);
+    }
+  }, [isVidOn]);
   useEffect(() => { isLiveConnectedRef.current = isLiveConnected; }, [isLiveConnected]);
   useEffect(() => { isDocBoardOpenRef.current = isDocBoardOpen; }, [isDocBoardOpen]);
   useEffect(() => { 
@@ -275,14 +348,13 @@ export default function VideoCallArea({
     }
   }, [isCalling]);
 
-  const [callDurationSeconds, setCallDurationSeconds] = useState(0);
-  const [userSub, setUserSub] = useState<any>(null);
-  const [isByokActive, setIsByokActive] = useState<boolean>(hasActiveByokKey());
-  const [isTestingBannerDismissed, setIsTestingBannerDismissed] = useState(false);
-
-  // === REAL-LIFE ROLEPLAY MISSIONS STATE ===
+  // === REAL-LIFE ROLEPLAY MISSIONS, AI DUO STUDIO & AI CLASSROOM STATE ===
   const roleplayLang: 'EN' | 'CN' = activeLang === 'CN' ? 'CN' : 'EN';
-  const [callMode, setCallMode] = useState<'free_talk' | 'roleplay'>('free_talk');
+  const [callMode, setCallMode] = useState<'free_talk' | 'roleplay' | 'duo' | 'classroom'>('free_talk');
+  const [isDuoLiveActive, setIsDuoLiveActive] = useState(false);
+  const [isClassroomLiveActive, setIsClassroomLiveActive] = useState(false);
+  const [activeDualDeviceConfig, setActiveDualDeviceConfig] = useState<DualDevicePersonaConfig | null>(null);
+  const activeDualDeviceConfigRef = useRef<DualDevicePersonaConfig | null>(null);
   const [roleplayProgressMap, setRoleplayProgressMap] = useState<Record<string, RoleplayProgressRecord>>({});
   const [isLoadingRoleplayProgress, setIsLoadingRoleplayProgress] = useState(false);
   const [briefingMission, setBriefingMission] = useState<RoleplayMission | null>(null);
@@ -321,11 +393,22 @@ export default function VideoCallArea({
   const roleplayObjectivesRef = useRef<[boolean, boolean, boolean]>([false, false, false]);
   const transcriptsRef = useRef<{ id: string; role: 'user' | 'model'; text: string }[]>([]);
   const callDurationSecondsRef = useRef(0);
+  const callStartedAtRef = useRef(0);
+  const activeCallHistoryIdRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => { transcriptsRef.current = transcripts; }, [transcripts]);
   useEffect(() => { callDurationSecondsRef.current = callDurationSeconds; }, [callDurationSeconds]);
   useEffect(() => { roleplayObjectivesRef.current = roleplayObjectives; }, [roleplayObjectives]);
+
+  useEffect(() => {
+    const sub = activeRoleplayConfig
+      ? 'roleplay'
+      : activeDualDeviceConfig
+      ? 'duo'
+      : callMode;
+    emitTutorialContext('call', sub);
+  }, [callMode, activeRoleplayConfig, activeDualDeviceConfig]);
 
   // Load Roleplay progress from Firebase + localStorage whenever language or auth user changes
   useEffect(() => {
@@ -369,75 +452,20 @@ export default function VideoCallArea({
   const isSuperAdmin = isSuperAdminEmail(currentUser?.email);
   const isAdmin = isAdminEmail(currentUser?.email);
   const isRegularAdmin = isAdmin && !isSuperAdmin;
-  const activeRates = userSub ? getByokCallRates(userSub.tier) : getByokCallRates('STARTER');
+  const activeRates = getByokCallRates(
+    userSub?.tier || 'FREE',
+    isRegularAdmin,
+    Boolean(userSub?.lifetimeByokUnlimited)
+  );
 
-  // AI Voice/Video Call Credit Deductor:
-  // - Admin Accounts: 100% FREE calls ONLY when using BYOK. If no BYOK, standard rate applies.
-  // - BYOK Mode: Uses tier-based rates (starts deduction at 00:01):
-  //   * Premium / Pro / Ultra: Unlimited calls (0 credits deducted)
-  //   * Plus: Voice 10 mins (600s) / Video 5 mins (300s) per 1 credit
-  //   * Basic: Voice 5 mins (300s) / Video 3 mins (180s) per 1 credit
-  //   * Starter: Voice 2 mins (120s) / Video 1 min (60s) per 1 credit
-  // - Standard Mode (No BYOK):
-  //   * Voice: 1 credit / 30s (00:01, 00:31, ...)
-  //   * Video: 3 credits / 30s (00:01, 00:31, ...)
+  // Live Call duration clock (authoritative 30s credit metering runs strictly on the server over /live WS;
+  // restarts from 00:00 when toggling camera in non-BYOK mode to match the immediate new 30s billing cycle)
   useEffect(() => {
-    let timer: any = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
     if (isCalling) {
       setCallDurationSeconds(0);
-      let sec = 0;
-
-      timer = setInterval(async () => {
-        sec += 1;
-        setCallDurationSeconds(sec);
-
-        const byokActive = hasActiveByokKey();
-        const sub = await loadUserSubscription();
-        const user = auth.currentUser;
-        const isSuperAdminUser = isSuperAdminEmail(user?.email);
-        const isRegularAdminUser = isAdminEmail(user?.email) && !isSuperAdminUser;
-
-        // Regular Admin call is completely FREE when using BYOK
-        // Super Admin (Owner) simulates active sub.tier rates!
-        if (isRegularAdminUser && byokActive) {
-          return;
-        }
-
-        if (byokActive) {
-          const rates = getByokCallRates(sub.tier);
-          
-          // Premium, Pro, Ultra BYOK customers have UNLIMITED calls (0 credits)
-          if (rates.isCallUnlimited) {
-            return;
-          }
-
-          // Interval in seconds for 1 credit:
-          // Starter: Voice 120s (2m), Video 60s (1m)
-          // Basic: Voice 300s (5m), Video 180s (3m)
-          // Plus: Voice 600s (10m), Video 300s (5m)
-          const interval = isVidOn ? rates.videoCallSecondsPerCredit : rates.audioCallSecondsPerCredit;
-          
-          // Deduct at sec === 1 (00:01) and every interval seconds thereafter (01:01, 02:01, ...)
-          if (interval > 0 && (sec - 1) % interval === 0) {
-            const { success } = await deductCredit(1);
-            if (!success) {
-              handleEndCall();
-              setShowInsufficientModal(true);
-            }
-          }
-        } else {
-          // Standard rate (Non-BYOK):
-          // Voice: 1 credit / 30s
-          // Video: 3 credits / 30s
-          const currentRate = isVidOn ? 'video_call_30s' : 'voice_call_30s';
-          if ((sec - 1) % 30 === 0) {
-            const { success } = await deductCredit(currentRate);
-            if (!success) {
-              handleEndCall();
-              setShowInsufficientModal(true);
-            }
-          }
-        }
+      timer = setInterval(() => {
+        setCallDurationSeconds((prev) => prev + 1);
       }, 1000);
     } else {
       setCallDurationSeconds(0);
@@ -445,7 +473,7 @@ export default function VideoCallArea({
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [isCalling, isVidOn]);
+  }, [isCalling]);
 
   const formatCallTime = (totalSeconds: number) => {
     const mins = Math.floor(totalSeconds / 60);
@@ -483,12 +511,12 @@ export default function VideoCallArea({
     }
     const sub = await loadUserSubscription();
     const byokActive = hasActiveByokKey();
-    const rates = getByokCallRates(sub.tier);
     const isSuperAdminUser = isSuperAdminEmail(user?.email);
     const isRegularAdminUser = isAdminEmail(user?.email) && !isSuperAdminUser;
+    const rates = getByokCallRates(sub.tier, isRegularAdminUser, Boolean(sub.lifetimeByokUnlimited));
 
-    // If Regular Admin with BYOK, or BYOK user is on an unlimited tier (Premium, Pro, Ultra), allow call even with 0 credits
-    const isUnlimited = (isRegularAdminUser && byokActive) || (byokActive && rates.isCallUnlimited);
+    // Unlimited BYOK tiers (Plus, Testing 1-month, Ultra, Regular Admin) require 0 credits; metered tiers require 1 credit to start
+    const isUnlimited = byokActive && rates.isCallUnlimited;
     const minRequired = isUnlimited ? 0 : 1;
     if (getTotalCredits(sub) < minRequired) {
       setShowInsufficientModal(true);
@@ -503,6 +531,8 @@ export default function VideoCallArea({
         track.enabled = false;
       });
     }
+    callStartedAtRef.current = Date.now();
+    activeCallHistoryIdRef.current = null;
     setIsCalling(true);
     return true;
   };
@@ -535,6 +565,23 @@ export default function VideoCallArea({
     }
   };
 
+  const handleStartDualDeviceCall = async (config: DualDevicePersonaConfig) => {
+    activeRoleplayConfigRef.current = null;
+    setActiveRoleplayConfig(null);
+    activeDualDeviceConfigRef.current = config;
+    setActiveDualDeviceConfig(config);
+    setIsDocBoardOpen(false);
+    setBoardData(null);
+
+    const started = await startCallWithCreditCheck();
+    if (!started) {
+      activeDualDeviceConfigRef.current = null;
+      setActiveDualDeviceConfig(null);
+    } else {
+      setAvatarState(config.speakFirst ? 'greeting' : 'listening');
+    }
+  };
+
   const handleRequestRoleplayHint = () => {
     const rpConfig = activeRoleplayConfigRef.current;
     if (!rpConfig || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || isRequestingHint) return;
@@ -558,6 +605,7 @@ export default function VideoCallArea({
 
   const handleEndCall = () => {
     const rpConfig = activeRoleplayConfigRef.current;
+    const dualConfig = activeDualDeviceConfigRef.current;
     const snapshotTranscript = [...transcriptsRef.current];
     const snapshotObjectives: [boolean, boolean, boolean] = [
       Boolean(roleplayObjectivesRef.current[0]),
@@ -565,9 +613,21 @@ export default function VideoCallArea({
       Boolean(roleplayObjectivesRef.current[2]),
     ];
     const snapshotDuration = callDurationSecondsRef.current;
+    const endedAt = Date.now();
+    const startedAt =
+      callStartedAtRef.current > 0
+        ? callStartedAtRef.current
+        : Math.max(0, endedAt - snapshotDuration * 1000);
+    const totalDurationSeconds = Math.max(
+      snapshotDuration,
+      Math.round((endedAt - startedAt) / 1000)
+    );
+    callStartedAtRef.current = 0;
 
     activeRoleplayConfigRef.current = null;
     setActiveRoleplayConfig(null);
+    activeDualDeviceConfigRef.current = null;
+    setActiveDualDeviceConfig(null);
     setShowMidCallBriefing(false);
     setRoleplayObjectiveToast(null);
 
@@ -577,11 +637,35 @@ export default function VideoCallArea({
     clearAskWord?.();
     clearAskPdfUrl?.();
 
-    // If ending a Roleplay mission call, generate the instant 0-credit Free Summary first
-    // and let the user explicitly choose "ใช้ AI วิเคราะห์ลึก" (BYOK / 1 credit) if desired.
+    const nonEmptyTurns = snapshotTranscript.filter((t) => t.text.trim().length > 0);
+
+    // If ending a Roleplay mission call, auto-save call history + generate 0-credit Free Summary first
     if (rpConfig) {
       const mission = rpConfig.mission;
       const cleanTranscript = snapshotTranscript.map((t) => ({ role: t.role, text: t.text }));
+      const historyId = `roleplay_${startedAt}_${Math.random().toString(36).slice(2, 7)}`;
+      activeCallHistoryIdRef.current = historyId;
+
+      if (nonEmptyTurns.length >= 1 || totalDurationSeconds >= 8) {
+        void saveCallHistoryEntry({
+          id: historyId,
+          mode: 'roleplay',
+          lang: roleplayLang,
+          title: mission.titleTh || mission.titleEn,
+          startedAt,
+          endedAt,
+          durationSeconds: totalDurationSeconds,
+          participantSummary: `${mission.aiRoleName} (${mission.aiRoleTitleTh})`,
+          coveredTopics: [mission.location, ...mission.objectives].filter(Boolean),
+          transcript: nonEmptyTurns.map((t) => ({
+            speaker: t.role === 'user' ? 'คุณ' : mission.aiRoleName,
+            roleTag: t.role === 'user' ? 'คุณ' : 'AI Roleplay',
+            text: t.text,
+            isUser: t.role === 'user',
+          })),
+        });
+      }
+
       setReportMission(mission);
       setReportData(null);
       setReportFreeData(null);
@@ -593,7 +677,7 @@ export default function VideoCallArea({
         lang: roleplayLang,
         transcript: cleanTranscript,
         completedObjectives: snapshotObjectives,
-        durationSeconds: snapshotDuration,
+        durationSeconds: totalDurationSeconds,
       });
       setIsReportLoading(true);
       setReportSavedToCloud(false);
@@ -608,7 +692,7 @@ export default function VideoCallArea({
               lang: roleplayLang,
               transcript: cleanTranscript,
               completedObjectives: snapshotObjectives,
-              durationSeconds: snapshotDuration,
+              durationSeconds: totalDurationSeconds,
               useByokQuota: false,
               paidCallWithCredits: false,
               paidWithCredits: false,
@@ -617,6 +701,10 @@ export default function VideoCallArea({
           const data: RoleplayReportData = await resp.json();
           setReportFreeData(data);
           setReportData(data);
+
+          if (data && (nonEmptyTurns.length >= 1 || totalDurationSeconds >= 8)) {
+            void attachStudySheetToCallHistory(historyId, buildRoleplayStudySheet(mission, data));
+          }
 
           if (!mission.isCustom && data) {
             const savedRecord = await saveRoleplayMissionProgress({
@@ -644,7 +732,7 @@ export default function VideoCallArea({
             missionId: mission.id,
             missionTitle: mission.titleTh,
             lang: roleplayLang,
-            durationSeconds: snapshotDuration,
+            durationSeconds: totalDurationSeconds,
             completedObjectives: snapshotObjectives,
             objectivesText: mission.objectives,
             stars,
@@ -667,6 +755,58 @@ export default function VideoCallArea({
           setIsReportLoading(false);
         }
       })();
+      return;
+    }
+
+    // Auto-record Dual-Device AI Duo call or Tab 1 Free Talk call into Study Notebook Call History
+    if (nonEmptyTurns.length >= 1 || totalDurationSeconds >= 10) {
+      if (dualConfig) {
+        void saveCallHistoryEntry({
+          id: `duo_dual_${startedAt}_${Math.random().toString(36).slice(2, 7)}`,
+          mode: 'duo_studio',
+          lang: dualConfig.lang,
+          title: dualConfig.topic.slice(0, 64) || `${dualConfig.selfName} & ${dualConfig.partnerName}`,
+          startedAt,
+          endedAt,
+          durationSeconds: totalDurationSeconds,
+          participantSummary: `${dualConfig.selfName} & ${dualConfig.partnerName} (2 เครื่อง)`,
+          coveredTopics: [dualConfig.topic].filter(Boolean),
+          transcript: nonEmptyTurns.map((t) => ({
+            speaker: t.role === 'user' ? dualConfig.partnerName : dualConfig.selfName,
+            roleTag: t.role === 'user' ? 'เครื่องคู่' : 'AI เครื่องนี้',
+            text: t.text,
+            isUser: t.role === 'user',
+          })),
+        });
+      } else {
+        const activeDocFile = docPdfFileRef.current;
+        const docName = activeDocFile instanceof File ? activeDocFile.name : undefined;
+        const defaultTitle = docName
+          ? `คุยอิสระประกอบเอกสาร: ${docName}`
+          : activeLang === 'CN'
+          ? 'คุยอิสระภาษาจีนกับครู AI'
+          : activeLang === 'TH'
+          ? 'คุยอิสระภาษาไทยกับครู AI'
+          : 'คุยอิสระภาษาอังกฤษกับครู AI';
+        void saveCallHistoryEntry({
+          id: `freetalk_${startedAt}_${Math.random().toString(36).slice(2, 7)}`,
+          mode: 'free_talk',
+          lang: activeLang,
+          title: defaultTitle,
+          startedAt,
+          endedAt,
+          durationSeconds: totalDurationSeconds,
+          participantSummary: activeLang === 'CN' ? 'ครู AI ภาษาจีน' : 'ครู AI ส่วนตัว',
+          docFileName: docName,
+          coveredTopics: docName ? [docName] : [],
+          transcript: nonEmptyTurns.map((t) => ({
+            speaker: t.role === 'user' ? 'คุณ' : 'ครู AI',
+            roleTag: t.role === 'user' ? 'คุณ' : 'AI Tutor',
+            text: t.text,
+            isUser: t.role === 'user',
+          })),
+        });
+      }
     }
   };
 
@@ -740,7 +880,10 @@ export default function VideoCallArea({
       const data: any = await resp.json().catch(() => ({}));
 
       if (!resp.ok || !data?.usedAiAnalysis) {
-        if (!paidWithCredits && data?.byokInvalidKey) {
+        if (resp.status === 402 || data?.insufficientCredits) {
+          if (data?.subscription) applyServerSubscriptionSnapshot(data.subscription);
+          setReportFallbackModal({ isOpen: true, reason: 'insufficient_credits' });
+        } else if (!paidWithCredits && data?.byokInvalidKey) {
           setReportFallbackModal({ isOpen: true, reason: 'no_byok_credit_confirm' });
           setReportAiError('คีย์ BYOK ไม่ถูกต้องหรือหมดอายุ สามารถใช้ 1 เครดิตทำต่อแทนได้ครับ');
         } else if (!paidWithCredits && (data?.byokQuotaExhausted || resp.status === 429)) {
@@ -754,14 +897,29 @@ export default function VideoCallArea({
       }
 
       if (paidWithCredits) {
-        await deductCredit(1);
+        if (data?.subscription) {
+          applyServerSubscriptionSnapshot(data.subscription);
+        } else {
+          await loadUserSubscription(true);
+        }
       } else {
-        await consumeByokFreeQuota('roleplay_report').catch(() => {});
+        if (data?.byokUsage) {
+          applyServerByokUsageSnapshot(data.byokUsage);
+        } else {
+          await consumeByokFreeQuota('roleplay_report').catch(() => {});
+        }
       }
 
       setReportAiData(data);
       setReportData(data);
       setReportFallbackModal(null);
+
+      if (activeCallHistoryIdRef.current) {
+        void attachStudySheetToCallHistory(
+          activeCallHistoryIdRef.current,
+          buildRoleplayStudySheet(reportSnapshot.mission, data)
+        );
+      }
 
       if (!reportSnapshot.mission.isCustom) {
         const savedRecord = await saveRoleplayMissionProgress({
@@ -798,7 +956,8 @@ export default function VideoCallArea({
 
   useEffect(() => {
     if (docPdfFile) {
-      renderPdfPageForAI(docPdfFile, docPdfPage);
+      void extractPdfTextAndSend(docPdfFile, docPdfPage);
+      void renderPdfPageForAI(docPdfFile, docPdfPage);
     }
   }, [docPdfFile, docPdfPage]);
 
@@ -845,35 +1004,47 @@ export default function VideoCallArea({
     }
   }, [askPdfUrl, isCalling]);
 
-  const extractPdfTextAndSend = async (fileOrUrl: File | string) => {
-     try {
-       let data;
-       if (typeof fileOrUrl === 'string') {
-          const res = await fetch(fileOrUrl);
-          data = await res.arrayBuffer();
-       } else {
-          data = await fileOrUrl.arrayBuffer();
-       }
-       const loadingTask = pdfjs.getDocument({ data });
-       const pdf = await loadingTask.promise;
-       let fullText = "";
-       const maxPages = Math.min(pdf.numPages, 30);
-       for (let i = 1; i <= maxPages; i++) {
-          const page = await pdf.getPage(i);
-          const content = await page.getTextContent();
-          const strings = content.items.map((item: any) => item.str);
-          fullText += `\n--- Page ${i} ---\n` + strings.join(" ");
-       }
-       
-       docExtractedTextRef.current = fullText;
-       
-       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'doc_context', text: fullText }));
-       }
-     } catch (e) {
-        console.error("PDF text extraction failed", e);
-     }
+  const getCachedPdfDocument = async (fileOrUrl: File | string) => {
+    if (cachedPdfDocRef.current && cachedPdfDocRef.current.source === fileOrUrl) {
+      return cachedPdfDocRef.current.pdf;
+    }
+    let data: ArrayBuffer;
+    if (typeof fileOrUrl === 'string') {
+      const res = await fetch(fileOrUrl);
+      data = await res.arrayBuffer();
+    } else {
+      data = await fileOrUrl.arrayBuffer();
+    }
+    const pdf = await pdfjs.getDocument({ data }).promise;
+    cachedPdfDocRef.current = { source: fileOrUrl, pdf };
+    return pdf;
   };
+
+  // Unlimited PDF pages: extract ONLY the active page's text on-demand (zero 30-page limit, instant load!)
+  const extractPdfTextAndSend = async (fileOrUrl: File | string, pageNumber = 1) => {
+    try {
+      const pdf = await getCachedPdfDocument(fileOrUrl);
+      const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
+      const pageText = await extractPdfPageText(pdf, safePage);
+      const formattedText = `--- Page ${safePage} of ${pdf.numPages} ---\n${pageText || '(Visual / scanned page — inspect the attached page image)'}`;
+
+      docExtractedTextRef.current = formattedText;
+
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'doc_context',
+            text: formattedText,
+            docId: currentDocUploadIdRef.current || undefined,
+          })
+        );
+      }
+    } catch (e) {
+      console.error("PDF text extraction failed", e);
+    }
+  };
+
+  const currentDocUploadIdRef = useRef<string | null>(null);
 
   const sendDocImageToAI = (dataUrlOrBase64: string, fallbackMimeType = 'image/jpeg') => {
     const dataUrlMatch = dataUrlOrBase64.match(/^data:([^;]+);base64,(.*)$/);
@@ -882,22 +1053,22 @@ export default function VideoCallArea({
     if (!base64) return;
     lastDocImagePayloadRef.current = { data: base64, mimeType };
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'doc_image', image: base64, mimeType }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'doc_image',
+          image: base64,
+          mimeType,
+          docId: currentDocUploadIdRef.current || undefined,
+        })
+      );
     }
   };
 
   const renderPdfPageForAI = async (fileOrUrl: File | string, pageNumber: number) => {
     try {
-      let data: ArrayBuffer;
-      if (typeof fileOrUrl === 'string') {
-        const res = await fetch(fileOrUrl);
-        data = await res.arrayBuffer();
-      } else {
-        data = await fileOrUrl.arrayBuffer();
-      }
-
-      const pdf = await pdfjs.getDocument({ data }).promise;
-      const page = await pdf.getPage(pageNumber);
+      const pdf = await getCachedPdfDocument(fileOrUrl);
+      const safePage = Math.max(1, Math.min(pageNumber, pdf.numPages));
+      const page = await pdf.getPage(safePage);
       const baseViewport = page.getViewport({ scale: 1 });
       const targetWidth = Math.min(2400, Math.max(1600, baseViewport.width * 2));
       const scale = targetWidth / baseViewport.width;
@@ -936,33 +1107,56 @@ export default function VideoCallArea({
 
     const sub = await loadUserSubscription();
     const byokActive = hasActiveByokKey();
-    const rates = getByokCallRates(sub.tier);
     const user = auth.currentUser;
     const isSuperAdminUser = isSuperAdminEmail(user?.email);
     const isRegularAdminUser = isAdminEmail(user?.email) && !isSuperAdminUser;
+    const rates = getByokCallRates(sub.tier, isRegularAdminUser, Boolean(sub.lifetimeByokUnlimited));
 
-    // BYOK rates: Regular Admin with BYOK = 0, Pro/Ultra = 0 (Free), Premium/Plus/Basic/Starter = 1 credit. Non-BYOK = 3 credits.
-    // Super Admin simulates their active sub.tier (e.g. Premium = 1 credit, Pro/Ultra = 0 credits, Free = 1 credit with BYOK)
-    const uploadCost = (isRegularAdminUser && byokActive) ? 0 : (byokActive ? rates.docUploadCreditCost : 3);
+    // BYOK upload cost:
+    // - Free: 1 credit / upload
+    // - Starter (69 THB): every 3rd upload = 1 credit (cumulative per account)
+    // - Basic (129 THB) / Plus (199 THB) / Testing (1-month) / Regular Admin: 0 credits (free)
+    // Non-BYOK: 3 credits / upload
+    const willChargeThisByokUpload =
+      rates.docUploadCreditCost > 0 &&
+      (rates.docUploadEveryN <= 1 || ((sub.byokUploadCount || 0) + 1) >= rates.docUploadEveryN);
+    const uploadCost = byokActive ? (willChargeThisByokUpload ? rates.docUploadCreditCost : 0) : 3;
 
-    if (uploadCost > 0) {
-      const { success } = await deductCredit(uploadCost);
-      if (!success) {
-        setShowInsufficientModal(true);
-        if (e.target) e.target.value = '';
-        return;
-      }
+    // Pre-check balance for early UX feedback; authoritative atomic deduction happens on the server over /live WS
+    if (uploadCost > 0 && getTotalCredits(sub) < uploadCost) {
+      setShowInsufficientModal(true);
+      if (e.target) e.target.value = '';
+      return;
     }
 
+    currentDocUploadIdRef.current = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
     if (file.type === "application/pdf") {
+      cachedPdfDocRef.current = null;
+      let startPage = 1;
+      try {
+        const pdf = await getCachedPdfDocument(file);
+        const total = pdf.numPages || 1;
+        setDocPdfNumPages(total);
+        docPdfNumPagesRef.current = total;
+        const saved = getSavedPdfPage(file.name, file.size, total);
+        if (saved && saved > 1) {
+          startPage = saved;
+          setPdfResumeNotice(saved);
+        } else {
+          setPdfResumeNotice(null);
+        }
+      } catch {
+        setPdfResumeNotice(null);
+      }
+      docPdfFileRef.current = file;
+      docPdfPageRef.current = startPage;
       setDocPdfFile(file);
-      setDocPdfPage(1);
-      setDocPdfInputPage('1');
+      setDocPdfPage(startPage);
+      setDocPdfInputPage(String(startPage));
       setDocImageBase64(null); // Clear image
       setDocImageError(false);
       lastDocImagePayloadRef.current = null;
-      extractPdfTextAndSend(file);
-      renderPdfPageForAI(file, 1);
       setIsDocBoardOpen(true);
     } else {
       // It's an image
@@ -1075,14 +1269,12 @@ export default function VideoCallArea({
           setIsCalling(false);
           return;
         }
+        // Security: never put idToken, byokKey, or userId in the WebSocket URL query string.
+        // Credentials are sent inside the first encrypted WSS auth frame right after socket.onopen.
         const params = new URLSearchParams({
           lang: langName,
           clientId: clientIdRef.current,
-          idToken,
         });
-        if (auth.currentUser) {
-          params.set('userId', auth.currentUser.uid);
-        }
         const includeAskWord = !rpConfig && Boolean(askWord && lastHandledAskWordRef.current !== askWord);
         let deferredAskWord: string | null = null;
         if (includeAskWord && askWord) {
@@ -1098,11 +1290,7 @@ export default function VideoCallArea({
           params.set('voiceGender', rpConfig.mission.aiVoiceGender);
         }
 
-        // BYOK: If user configured their own Gemini API key, pass it to WebSocket
         const activeByokKey = getStoredByokKey();
-        if (activeByokKey) {
-          params.set('byokKey', activeByokKey);
-        }
 
         const socket = new WebSocket(`${protocol}://${window.location.host}/live?${params.toString()}`);
         wsRef.current = socket;
@@ -1119,6 +1307,29 @@ export default function VideoCallArea({
             return;
           }
 
+          if (message.type === 'subscription_update' && message.subscription) {
+            applyServerSubscriptionSnapshot(message.subscription);
+            return;
+          }
+
+          if (message.type === 'insufficient_credits') {
+            if (message.subscription) {
+              applyServerSubscriptionSnapshot(message.subscription);
+            } else {
+              void loadUserSubscription(true);
+            }
+            if (message.docUploadFailed) {
+              setCallStatusMsg(message.message || 'เครดิตไม่เพียงพอสำหรับการส่งรูปเอกสาร (ต้องใช้ 3 เครดิต)');
+              setShowInsufficientModal(true);
+              return;
+            }
+            receivedFatalError = true;
+            setCallError(message.message || 'เครดิตไม่เพียงพอ กรุณาเติมเครดิตหรือเชื่อมต่อคีย์ฟรี BYOK');
+            handleEndCall();
+            setShowInsufficientModal(true);
+            return;
+          }
+
           if (message.type === 'ready') {
             reconnectAttemptsRef.current = 0;
             setIsLiveConnected(true);
@@ -1131,13 +1342,20 @@ export default function VideoCallArea({
               deferredAskWord = null;
             }
             if (docExtractedTextRef.current && socket.readyState === WebSocket.OPEN) {
-              socket.send(JSON.stringify({ type: 'doc_context', text: docExtractedTextRef.current }));
+              socket.send(
+                JSON.stringify({
+                  type: 'doc_context',
+                  text: docExtractedTextRef.current,
+                  docId: currentDocUploadIdRef.current || undefined,
+                })
+              );
             }
             if (lastDocImagePayloadRef.current && socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({
                 type: 'doc_image',
                 image: lastDocImagePayloadRef.current.data,
-                mimeType: lastDocImagePayloadRef.current.mimeType
+                mimeType: lastDocImagePayloadRef.current.mimeType,
+                docId: currentDocUploadIdRef.current || undefined,
               }));
             }
             return;
@@ -1202,6 +1420,19 @@ export default function VideoCallArea({
           } else if (message.type === 'doc_board_update') {
             setDocOverlayText(message.data?.overlayText || '');
             if (!isDocBoardOpenRef.current) setIsDocBoardOpen(true);
+          } else if (message.type === 'slide_navigate') {
+            const total = docPdfNumPagesRef.current;
+            const current = docPdfPageRef.current;
+            if (docPdfFileRef.current && total > 1) {
+              let target = current;
+              if (message.action === 'next') target = Math.min(total, current + 1);
+              else if (message.action === 'prev') target = Math.max(1, current - 1);
+              else if (message.action === 'goto' && typeof message.pageNumber === 'number') {
+                target = Math.max(1, Math.min(total, Math.floor(message.pageNumber)));
+              }
+              goToPdfPage(target);
+              if (!isDocBoardOpenRef.current) setIsDocBoardOpen(true);
+            }
           } else if (message.type === 'error') {
             console.error('AI server error:', message.message);
             if (message.authRequired) {
@@ -1263,16 +1494,22 @@ export default function VideoCallArea({
           socket.onopen = () => {
             window.clearTimeout(openTimeout);
             if (!sessionActive) return resolve();
-            if (rpConfig) {
-              socket.send(
-                JSON.stringify({
-                  type: 'init_roleplay',
-                  mission: rpConfig.mission,
-                  assistMode: rpConfig.assistMode,
-                  correctionStyle: rpConfig.correctionStyle,
-                })
-              );
-            }
+            socket.send(
+              JSON.stringify({
+                type: 'auth',
+                idToken,
+                byokKey: activeByokKey || undefined,
+                isVideoOn: isVidOnRef.current,
+                roleplay: rpConfig
+                  ? {
+                      mission: rpConfig.mission,
+                      assistMode: rpConfig.assistMode,
+                      correctionStyle: rpConfig.correctionStyle,
+                    }
+                  : undefined,
+                dualDevicePersona: activeDualDeviceConfigRef.current || undefined,
+              })
+            );
             if (includeAskWord && askWord && !deferredAskWord) {
               lastHandledAskWordRef.current = askWord;
             }
@@ -1480,26 +1717,17 @@ export default function VideoCallArea({
     const nextVidOn = !isVidOn;
 
     // Credit check before switching video mode:
-    // In BYOK: Unlimited tiers require 0 credits, otherwise 1 credit.
-    // In Standard mode: Video requires 3 credits, Voice requires 1 credit.
-    const sub = await loadUserSubscription();
+    // - In BYOK mode: Audio & Video share the exact same tier rate, so toggling camera never charges extra or resets the timer.
+    // - In Standard (Non-BYOK) mode: Video requires 3 credits, Voice requires 1 credit, and starts a new 30s billing cycle.
     const byokActive = hasActiveByokKey();
-    const rates = getByokCallRates(sub.tier);
-    const user = auth.currentUser;
-    const isSuperAdminUser = isSuperAdminEmail(user?.email);
-    const isRegularAdminUser = isAdminEmail(user?.email) && !isSuperAdminUser;
-    
-    let requiredCredits = 0;
-    if (byokActive) {
-      requiredCredits = (isRegularAdminUser || rates.isCallUnlimited) ? 0 : 1;
-    } else {
-      requiredCredits = nextVidOn ? 3 : 1;
-    }
-
-    if (getTotalCredits(sub) < requiredCredits) {
-      setIsCalling(false); // Disconnect call
-      setShowInsufficientModal(true);
-      return;
+    if (!byokActive) {
+      const sub = await loadUserSubscription();
+      const requiredCredits = nextVidOn ? 3 : 1;
+      if (getTotalCredits(sub) < requiredCredits) {
+        setIsCalling(false); // Disconnect call
+        setShowInsufficientModal(true);
+        return;
+      }
     }
 
     if (stream) {
@@ -1509,8 +1737,10 @@ export default function VideoCallArea({
     }
     setIsVidOn(nextVidOn);
     isVidOnRef.current = nextVidOn;
-    // Reset timer on camera toggle per user requirement
-    setCallDurationSeconds(0);
+    if (!byokActive) {
+      // Reset timer on camera toggle in Non-BYOK mode to match new 30s billing cycle
+      setCallDurationSeconds(0);
+    }
   };
 
   const toggleCamera = () => {
@@ -1543,7 +1773,11 @@ export default function VideoCallArea({
         }
       } catch (err: any) {
         console.error("Error sharing screen", err);
-        alert("ไม่สามารถแชร์หน้าจอได้: " + (err.message || "กรุณาลองเปิดแอปในแท็บใหม่ (Open in New Tab) เพื่ออนุญาตการแชร์หน้าจอ"));
+        await showAlert({
+          title: 'ไม่สามารถแชร์หน้าจอได้',
+          message: err?.message || 'กรุณาลองเปิดแอปในแท็บใหม่ (Open in New Tab) เพื่ออนุญาตการแชร์หน้าจอ',
+          tone: 'warning',
+        });
       }
     }
   };
@@ -1644,15 +1878,21 @@ export default function VideoCallArea({
 
   return (
     <div className="flex flex-col h-full w-full gap-3 relative p-4" style={{ background: 'transparent' }}>
-      {/* ── BYOK Unlimited Free Call Promotion Banner (Slim & Dismissible) ── */}
+      {/* ── BYOK Promotion Banner (Slim & Dismissible) ── */}
       {(userSub?.tier === 'TESTING' || userSub?.tier === 'FREE') && !isByokActive && !isTestingBannerDismissed && (
         <div className="shrink-0 flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-300 text-emerald-950 shadow-xs">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-base shrink-0">🎁</span>
             <div className="text-xs truncate sm:whitespace-normal leading-snug">
-              <span className="font-bold text-emerald-900">คอล AI ฟรีไม่อั้นทุกแพ็กเกจ:</span>{' '}
+              <span className="font-bold text-emerald-900">
+                {userSub?.tier === 'TESTING'
+                  ? 'สิทธิ์ทดลองฟรี 1 เดือน (โหมด BYOK):'
+                  : 'ประหยัดเครดิตคอล AI ด้วยโหมด BYOK:'}
+              </span>{' '}
               <span className="text-emerald-800">
-                โทรเสียง & วิดีโอคอลฟรีไม่จำกัดเวลา (0 เครดิต) แม้ใช้ Free Plan เพียงเชื่อมต่อ Google API Key ฟรีของคุณ (BYOK)
+                {userSub?.tier === 'TESTING'
+                  ? 'เชื่อมต่อ Google API Key ส่วนตัว เพื่อคอลเสียง/วิดีโอคอล & ส่งไฟล์ฟรีไม่อั้น (0 เครดิต) ตลอด 30 วัน!'
+                  : 'เชื่อมต่อ Google API Key ส่วนตัว ลดค่าคอลเหลือ 1 เครดิต/2 นาที (Plus & ทดลอง 1 เดือน คอลฟรีไม่อั้น 0 เครดิต)'}
               </span>
             </div>
           </div>
@@ -1677,14 +1917,53 @@ export default function VideoCallArea({
         </div>
       )}
 
-      {/* ── Mode Switcher: Free Talk Tutor vs Real-Life Roleplay Missions (Shown before call starts) ── */}
-      {!isCalling && (activeLang === 'EN' || activeLang === 'CN') && (
+      {/* ── Top-Center Credit Billing & Camera Toggle Warning Notice ── */}
+      <div className="shrink-0 w-full flex justify-center">
+        <div className="w-full max-w-3xl px-3.5 py-2 rounded-xl bg-amber-50/95 border border-amber-200/90 text-amber-950 text-center shadow-xs">
+          <p className="text-[11px] sm:text-xs leading-relaxed">
+            {isByokActive ? (
+              <>
+                <span className="font-bold text-emerald-800">โหมด BYOK กำลังทำงาน:</span>{' '}
+                <span className="font-semibold text-emerald-700">
+                  คอลเสียง/วิดีโอคอล {formatByokCallRateShort(activeRates)}
+                </span>{' '}
+                •{' '}
+                <span className="font-semibold text-indigo-700">
+                  {formatByokUploadRateShort(activeRates, userSub?.byokUploadCount)}
+                </span>{' '}
+                <span className="text-slate-600">(เปิด-ปิดกล้องระหว่างสายไม่เสียเครดิตเพิ่ม)</span>
+              </>
+            ) : (
+              <>
+                <span className="font-bold text-amber-900">
+                  แจ้งเตือนการหักเครดิต (สำหรับผู้ที่ไม่ได้เชื่อมต่อ BYOK):
+                </span>{' '}
+                คอลเสียง (ปิดกล้อง) <span className="font-semibold tabular-nums">1 เครดิต/30 วิ</span> • วิดีโอคอล (เปิดกล้อง){' '}
+                <span className="font-semibold tabular-nums">3 เครดิต/30 วิ</span> — การกด{' '}
+                <span className="font-bold text-rose-700">เปิดกล้อง (หักทันที 3 เครดิต)</span> หรือ{' '}
+                <span className="font-bold text-amber-900">ปิดกล้อง (หักทันที 1 เครดิต)</span>{' '}
+                ระหว่างสาย จะเริ่มนับรอบ 30 วิใหม่ทันที แนะนำไม่กดเปิด-ปิดกล้องสลับบ่อยๆ{' '}
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-byok-modal'))}
+                  className="inline font-bold underline underline-offset-2 text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                >
+                  เชื่อมต่อ BYOK ประหยัดเครดิต (Plus ฟรีไม่อั้น)
+                </button>
+              </>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/* ── Mode Switcher: Free Talk Tutor vs Real-Life Roleplay vs AI Duo Studio vs AI Classroom ── */}
+      {!isCalling && !isDuoLiveActive && !isClassroomLiveActive && (
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+          <div id="tutorial-call-mode-switcher" className="inline-flex flex-wrap items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 gap-0.5">
             <button
               type="button"
               onClick={() => setCallMode('free_talk')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 callMode === 'free_talk'
                   ? 'bg-white text-indigo-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1693,24 +1972,68 @@ export default function VideoCallArea({
               <MessageSquare className="w-4 h-4" />
               <span>คุยอิสระกับติวเตอร์</span>
             </button>
+            {(activeLang === 'EN' || activeLang === 'CN') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCallMode('roleplay')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    callMode === 'roleplay'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Compass className="w-4 h-4" />
+                  <span>ภารกิจจำลองสถานการณ์ ({ALL_ROLEPLAY_MISSIONS.length} ด่าน)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCallMode('duo')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    callMode === 'duo'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-4 h-4" />
+                  <span>AI คุยกันเอง (Duo Studio)</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
-              onClick={() => setCallMode('roleplay')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
-                callMode === 'roleplay'
+              onClick={() => setCallMode('classroom')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                callMode === 'classroom'
                   ? 'bg-white text-indigo-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Compass className="w-4 h-4" />
-              <span>ภารกิจจำลองสถานการณ์ ({ALL_ROLEPLAY_MISSIONS.length} ด่าน)</span>
+              <GraduationCap className="w-4 h-4" />
+              <span>ห้องเรียนอาจารย์ AI (1–3 คน)</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* ── Roleplay Lobby View (when Roleplay mode is selected and not currently in a call) ── */}
-      {!isCalling && callMode === 'roleplay' && (activeLang === 'EN' || activeLang === 'CN') ? (
+      {/* ── AI Classroom Studio View (1–3 AI Teachers, Any Subject, PDF/Image Teaching) ── */}
+      {!isCalling && callMode === 'classroom' ? (
+        <ClassroomStudioArea
+          isByokActive={isByokActive}
+          onOpenLoginModal={openLoginModal}
+          onOpenUpgradeModal={() => window.dispatchEvent(new CustomEvent('open-upgrade-modal'))}
+          onLiveStateChange={setIsClassroomLiveActive}
+        />
+      ) : !isCalling && callMode === 'duo' && (activeLang === 'EN' || activeLang === 'CN') ? (
+        <DuoStudioArea
+          activeLang={roleplayLang}
+          isByokActive={isByokActive}
+          onStartDualDeviceCall={(cfg) => void handleStartDualDeviceCall(cfg)}
+          onOpenLoginModal={openLoginModal}
+          onOpenUpgradeModal={() => window.dispatchEvent(new CustomEvent('open-upgrade-modal'))}
+          onLiveStateChange={setIsDuoLiveActive}
+        />
+      ) : !isCalling && callMode === 'roleplay' && (activeLang === 'EN' || activeLang === 'CN') ? (
         <div className="flex-1 min-h-0 overflow-y-auto pr-1">
           <RoleplayLobby
             activeLang={roleplayLang}
@@ -1730,8 +2053,8 @@ export default function VideoCallArea({
       <div className="flex flex-row flex-1 w-full gap-2 md:gap-4 relative min-h-0">
         {/* Left: User & AI Camera Column */}
       <div className="w-28 md:w-1/3 lg:w-1/4 flex flex-col gap-2 md:gap-4 shrink-0">
-        {!activeRoleplayConfig && (
-          <div className="flex justify-between items-center bg-white p-2 rounded-2xl shadow-sm border border-gray-100">
+        {!activeRoleplayConfig && !activeDualDeviceConfig && (
+          <div id="tutorial-call-serious-mode" className="flex justify-between items-center bg-white p-2 rounded-2xl shadow-sm border border-gray-100">
             <span className="text-sm font-bold text-gray-700 ml-2">โหมดฝึกพูดจริงจัง</span>
             <button 
               onClick={() => {
@@ -1753,17 +2076,52 @@ export default function VideoCallArea({
         )}
         {/* Cameras Wrapper: Always Column */}
         <div className="flex flex-col gap-2 md:gap-4 flex-1 min-h-0 shrink-0">
-          {/* AI Panel — Roleplay Character Profile (No Avatar) OR Free Talk Tutor */}
+          {/* AI Panel — Dual-Device Persona OR Roleplay Character Profile OR Free Talk Tutor */}
           <div
             className="flex-1 overflow-hidden relative rounded-2xl border border-indigo-100"
             style={{
               minHeight: 220,
-              background: activeRoleplayConfig
-                ? 'linear-gradient(155deg,#f8fafc,#eef2ff)'
-                : 'linear-gradient(145deg,#f5f3ff,#ede9fe)',
+              background:
+                activeDualDeviceConfig || activeRoleplayConfig
+                  ? 'linear-gradient(155deg,#f8fafc,#eef2ff)'
+                  : 'linear-gradient(145deg,#f5f3ff,#ede9fe)',
             }}
           >
-            {activeRoleplayConfig ? (
+            {activeDualDeviceConfig ? (
+              <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                <div
+                  className={`w-20 h-20 rounded-full flex items-center justify-center shadow-md font-bold text-2xl text-white tracking-wide transition-all ${
+                    isSpeaking ? 'ring-4 ring-indigo-300 scale-105' : isLiveConnected ? 'ring-2 ring-indigo-200' : ''
+                  }`}
+                  style={{
+                    background:
+                      activeDualDeviceConfig.deviceSide === 'A'
+                        ? 'linear-gradient(135deg,#4f46e5,#6366f1)'
+                        : 'linear-gradient(135deg,#0d9488,#14b8a6)',
+                  }}
+                >
+                  {activeDualDeviceConfig.selfName.slice(0, 2).toUpperCase()}
+                </div>
+                <div className="space-y-0.5 max-w-full px-1">
+                  <p className="text-xs font-semibold text-slate-500">
+                    โหมดวาง 2 เครื่อง · ฝ่าย {activeDualDeviceConfig.deviceSide}
+                  </p>
+                  <p className="text-base font-bold text-slate-900 truncate">
+                    {activeDualDeviceConfig.selfName}
+                  </p>
+                  <p className="text-xs font-semibold text-indigo-700 leading-snug truncate">
+                    {activeDualDeviceConfig.selfRole} · เสียง {activeDualDeviceConfig.selfVoice}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {isSpeaking
+                      ? 'กำลังพูดโต้ตอบ...'
+                      : activeDualDeviceConfig.speakFirst
+                      ? 'ฝ่ายเริ่มพูด · วางลำโพงใกล้อีกเครื่องได้เลย'
+                      : 'ฝ่ายรอฟัง · กำลังฟังเสียงจากอีกเครื่อง'}
+                  </p>
+                </div>
+              </div>
+            ) : activeRoleplayConfig ? (
               /* Clean Character Profile Card for Roleplay Mode (No Avatar) */
               <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 p-4 text-center">
                 <div
@@ -1933,7 +2291,7 @@ export default function VideoCallArea({
           {isCalling ? (
             <>
               {/* Call Timer & Active Rate Badge */}
-              <div className="flex items-center gap-1.5 self-center flex-wrap">
+              <div id="tutorial-call-rate-badge" className="flex items-center gap-1.5 self-center flex-wrap">
                 <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 font-mono text-xs font-bold shadow-xs">
                   <Clock size={14} className="text-indigo-600 animate-pulse" />
                   <span>{formatCallTime(callDurationSeconds)}</span>
@@ -1945,10 +2303,10 @@ export default function VideoCallArea({
                     <button
                       onClick={() => window.dispatchEvent(new CustomEvent('open-byok-modal'))}
                       className="text-[10px] font-bold px-2.5 py-1 rounded-lg border flex items-center gap-1 transition-all bg-gradient-to-r from-amber-50 to-orange-50 text-amber-950 border-amber-300 hover:brightness-95 shadow-xs"
-                      title="สิทธิ์ Owner: กำลังจำลองเรตของแพลนนี้"
+                      title={`สิทธิ์ Owner: กำลังจำลองเรตของแพลนนี้ • ${formatByokUploadRateShort(activeRates, userSub?.byokUploadCount)}`}
                     >
                       <Key size={11} className="text-amber-600" />
-                      <span>👑 Owner ({userSub?.tier === 'ULTRA' ? 'VIP' : (userSub?.tier || 'VIP')}): {activeRates.isCallUnlimited ? 'โทรฟรีไม่อั้น (0 เครดิต)' : isVidOn ? `วิดีโอ 1 เครดิต/${Math.round(activeRates.videoCallSecondsPerCredit / 60)} นาที` : `เสียง 1 เครดิต/${Math.round(activeRates.audioCallSecondsPerCredit / 60)} นาที`}</span>
+                      <span>👑 Owner ({userSub?.tier === 'ULTRA' ? 'VIP' : (userSub?.tier || 'VIP')}): {formatByokCallRateShort(activeRates)}</span>
                     </button>
                   ) : (
                     <button
@@ -1985,21 +2343,13 @@ export default function VideoCallArea({
                     onClick={() => window.dispatchEvent(new CustomEvent('open-byok-modal'))}
                     className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border flex items-center gap-1 transition-all ${
                       activeRates.isCallUnlimited
-                        ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                        : isVidOn
-                        ? 'bg-purple-50 text-purple-800 border-purple-300 hover:bg-purple-100'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                        : 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
                     }`}
-                    title="คลิกเพื่อตรวจสอบหรือเปลี่ยน Gemini API Key (BYOK)"
+                    title={`คลิกเพื่อตรวจสอบหรือเปลี่ยน Gemini API Key (BYOK) • ${formatByokUploadRateShort(activeRates, userSub?.byokUploadCount)}`}
                   >
                     <Key size={11} className="text-amber-600" />
-                    <span>
-                      {activeRates.isCallUnlimited
-                        ? 'BYOK: โทรไม่อั้น (0 เครดิต)'
-                        : isVidOn
-                        ? `BYOK วิดีโอ 1 เครดิต / ${Math.round(activeRates.videoCallSecondsPerCredit / 60)} นาที`
-                        : `BYOK เสียง 1 เครดิต / ${Math.round(activeRates.audioCallSecondsPerCredit / 60)} นาที`}
-                    </span>
+                    <span>BYOK: {formatByokCallRateShort(activeRates)}</span>
                   </button>
                 ) : (
                   <span className={`text-[10px] font-semibold px-2 py-1 rounded-lg border hidden sm:inline-block ${
@@ -2051,6 +2401,7 @@ export default function VideoCallArea({
                 <RefreshCcw size={20} />
               </button>
               <button
+                id="tutorial-call-screen-share"
                 onClick={toggleScreenShare}
                 className={`p-3 rounded-xl transition-all duration-200 hover:scale-105 ${
                   screenStream ? 'text-indigo-600' : 'text-indigo-700'
@@ -2078,6 +2429,7 @@ export default function VideoCallArea({
                 {isDocBoardOpen ? <Minus size={20} /> : <Plus size={20} />}
               </button>
               <button
+                id="tutorial-call-cc"
                 onClick={() => setIsCcEnabled(!isCcEnabled)}
                 className={`p-3 rounded-xl transition-all duration-200 hover:scale-105 ${
                   isCcEnabled ? 'text-indigo-600' : 'text-indigo-700'
@@ -2171,7 +2523,7 @@ export default function VideoCallArea({
       <div className={`flex-1 min-w-0 flex flex-col gap-2 md:gap-4 overflow-y-auto pr-1 pb-4`}>
         {/* Live Roleplay Mission HUD (Shown during active Roleplay call) */}
         {isCalling && activeRoleplayConfig && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 shrink-0 space-y-3">
+          <div id="tutorial-roleplay-live-hud" className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 shrink-0 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600">
@@ -2417,6 +2769,18 @@ export default function VideoCallArea({
                  </label>
                ) : docPdfFile ? (
                  <div ref={pdfPageContainerRef} className="w-full flex-1 flex flex-col items-center overflow-y-auto">
+                    {pdfResumeNotice && (
+                      <div className="w-full max-w-[680px] mb-2 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-2 text-xs text-indigo-900">
+                        <span className="tabular-nums">เปิดต่อจากหน้าล่าสุดที่คุณอ่านค้างไว้ (หน้า {pdfResumeNotice})</span>
+                        <button
+                          type="button"
+                          onClick={() => goToPdfPage(1)}
+                          className="font-bold text-indigo-700 hover:text-indigo-900 underline whitespace-nowrap cursor-pointer"
+                        >
+                          กลับหน้า 1
+                        </button>
+                      </div>
+                    )}
                     <Document
                        file={docPdfFile}
                        onLoadSuccess={({ numPages }) => {

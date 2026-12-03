@@ -1,4 +1,5 @@
 import { emitAppTtsStart, emitAppTtsEnd } from '../services/appSpeechBus';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../services/authHeaders';
 
 let currentAudio: HTMLAudioElement | null = null;
 let currentSpeechEventId = '';
@@ -25,10 +26,15 @@ export const playThaiTTS = async (text: string, onEnd?: () => void): Promise<HTM
     return playAudioData(audioData, requestId, onEnd, cleanText);
   }
 
+  if (!isUserSignedIn()) {
+    playLocalFallbackTTS(cleanText, 'TH', onEnd);
+    return null;
+  }
+
   try {
     const response = await fetch('/api/synthesize', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getFirebaseAuthHeaders(),
       body: JSON.stringify({
         text: cleanText,
         lang: 'TH',
@@ -136,10 +142,15 @@ export const playTTS = async (
     return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
   }
 
+  if (!isUserSignedIn()) {
+    playLocalFallbackTTS(cleanText, lang, onEnd);
+    return null;
+  }
+
   try {
     const response = await fetch('/api/synthesize', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getFirebaseAuthHeaders(),
       body: JSON.stringify({
         text: cleanText,
         lang,
@@ -199,10 +210,15 @@ export const playTranslatorTTS = async (
     return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
   }
 
+  if (!isUserSignedIn()) {
+    playLocalFallbackTTS(cleanText, lang, onEnd, slow ? 0.75 : 1.0);
+    return null;
+  }
+
   try {
     const response = await fetch('/api/synthesize', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getFirebaseAuthHeaders(),
       body: JSON.stringify({
         text: cleanText,
         lang,

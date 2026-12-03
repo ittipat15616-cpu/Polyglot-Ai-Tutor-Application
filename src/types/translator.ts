@@ -1,7 +1,7 @@
 export type TranslatorLang = 'TH' | 'EN' | 'CN' | 'JP' | 'KR';
 export type TranslatorSourceLang = 'AUTO' | TranslatorLang;
 export type TranslatorTone = 'polite' | 'formal' | 'casual' | 'chat';
-export type TranslatorStudioMode = 'text' | 'polish' | 'photo' | 'voice';
+export type TranslatorStudioMode = 'text' | 'photo' | 'polish';
 export type ImageTranslateContext = 'general' | 'menu' | 'sign' | 'document';
 export type PolishSituation = 'general' | 'work_email' | 'friend_chat' | 'travel_service';
 

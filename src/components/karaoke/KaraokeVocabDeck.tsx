@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { KaraokeLanguage, KaraokeLine, KaraokeVocabItem } from '../../types/karaoke';
 import { Volume2, Play, BookOpen, Loader2 } from 'lucide-react';
 import SaveToWordbookButton from '../wordbook/SaveToWordbookButton';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 
 interface KaraokeVocabDeckProps {
   vocabDeck: KaraokeVocabItem[];
@@ -23,24 +24,26 @@ export const KaraokeVocabDeck: React.FC<KaraokeVocabDeckProps> = ({
 
   const speakWord = async (text: string, idx: number) => {
     setSpeakingIdx(idx);
-    try {
-      const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
-      const res = await fetch('/api/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.audio) {
-          const audio = new Audio(`data:audio/mpeg;base64,${data.audio}`);
-          audio.onended = () => setSpeakingIdx(null);
-          audio.onerror = () => setSpeakingIdx(null);
-          await audio.play();
-          return;
+    if (isUserSignedIn()) {
+      try {
+        const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
+        const res = await fetch('/api/synthesize', {
+          method: 'POST',
+          headers: await getFirebaseAuthHeaders(),
+          body: JSON.stringify({ text, lang: isChinese ? 'CN' : 'EN', voice }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.audio) {
+            const audio = new Audio(`data:audio/mpeg;base64,${data.audio}`);
+            audio.onended = () => setSpeakingIdx(null);
+            audio.onerror = () => setSpeakingIdx(null);
+            await audio.play();
+            return;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     // Browser SpeechSynthesis fallback
     try {
       const utter = new SpeechSynthesisUtterance(text);

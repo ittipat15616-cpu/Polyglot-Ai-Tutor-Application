@@ -8,6 +8,7 @@ import SaveToWordbookButton from './wordbook/SaveToWordbookButton';
 import { loadAllGoodnotesStates } from '../services/userPersistence';
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../services/authHeaders';
 import { mockHsk1Data } from '../data/hsk1Data';
 import { hsk2Data } from '../data/hsk2Data';
 import { hsk3Data } from '../data/hsk3Data';
@@ -282,6 +283,11 @@ function FlashcardPlayer({
       } catch (e) {}
     }
 
+    if (!isUserSignedIn()) {
+      playLocalFallback(wordText);
+      return;
+    }
+
     try {
       const reqBody: any = { text: wordText, lang: lang === 'CN' ? 'CN' : 'EN' };
       if (lang !== 'CN') {
@@ -289,9 +295,12 @@ function FlashcardPlayer({
       }
       const response = await fetch('/api/synthesize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getFirebaseAuthHeaders(),
         body: JSON.stringify(reqBody)
       });
+      if (!response.ok) {
+        throw new Error(`TTS HTTP ${response.status}`);
+      }
       const data = await response.json();
       if (data.audio) {
         const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
@@ -509,19 +518,21 @@ function FlashcardPlayer({
                 <Bot size={16} />
                 <span className="hidden sm:inline">ถาม AI ติวเตอร์</span>
               </button>
-              <SaveToWordbookButton
-                word={currentWord.word}
-                lang={lang === 'CN' ? 'CN' : 'EN'}
-                meaningTh={currentWord.th || currentWord.meaning || ''}
-                reading={lang === 'EN' ? currentWord.phonetic : currentWord.pinyin}
-                partOfSpeech={currentWord.type}
-                example={currentWord.example}
-                exampleTh={currentWord.exampleTh || currentWord.example_th}
-                source="flashcards"
-                sourceLabel={`แฟลชการ์ด ${level}`}
-                size="xs"
-                compactLabel
-              />
+              <span id="tutorial-flashcard-save-srs" className="inline-flex">
+                <SaveToWordbookButton
+                  word={currentWord.word}
+                  lang={lang === 'CN' ? 'CN' : 'EN'}
+                  meaningTh={currentWord.th || currentWord.meaning || ''}
+                  reading={lang === 'EN' ? currentWord.phonetic : currentWord.pinyin}
+                  partOfSpeech={currentWord.type}
+                  example={currentWord.example}
+                  exampleTh={currentWord.exampleTh || currentWord.example_th}
+                  source="flashcards"
+                  sourceLabel={`แฟลชการ์ด ${level}`}
+                  size="xs"
+                  compactLabel
+                />
+              </span>
             </div>
 
             {/* SAVE BUTTONS: "ยังจำไม่ได้" & "จำได้แล้ว" (SAVE ONLY - DOES NOT GO TO NEXT CARD) */}
@@ -794,7 +805,7 @@ export default function FlashcardsArea({ activeLang, onAskAI }: { activeLang: st
     return (
       <div className="flex flex-col items-center justify-center h-full min-h-[50vh] p-6 max-w-4xl mx-auto w-full">
         {!isGoodnotesMode && lastBookmark && (
-          <div className="w-full bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white rounded-3xl p-6 mb-8 flex flex-col sm:flex-row items-center justify-between shadow-xl border border-indigo-400/30 gap-4">
+          <div id="tutorial-flashcard-resume-banner" className="w-full bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white rounded-3xl p-6 mb-8 flex flex-col sm:flex-row items-center justify-between shadow-xl border border-indigo-400/30 gap-4">
             <div className="flex items-center gap-4">
               <div className="p-3 bg-white/20 rounded-2xl backdrop-blur-md">
                 <BookmarkCheck size={28} className="text-amber-300" />
@@ -814,6 +825,7 @@ export default function FlashcardsArea({ activeLang, onAskAI }: { activeLang: st
         )}
         <div className="w-full flex justify-end mb-4">
           <button
+            id="tutorial-flashcard-goodnotes-toggle"
             onClick={() => setIsGoodnotesMode(!isGoodnotesMode)}
             className={`px-4 py-2 rounded-xl font-bold border transition-colors shadow-sm flex items-center gap-2 ${isGoodnotesMode ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}
           >

@@ -9,7 +9,7 @@ import {
 } from "../services/byokService";
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { getFirebaseAuthHeaders, openLoginModal } from '../services/authHeaders';
+import { getFirebaseAuthHeaders, isUserSignedIn, openLoginModal } from '../services/authHeaders';
 import React, { useState, useEffect, useRef } from 'react';
 import { History, X, Award, FileSignature, Play, Settings, ArrowRight, CheckCircle, XCircle, RotateCcw, Volume2, VolumeX, Sliders, Languages, Key, Lock, LogIn, Info } from 'lucide-react';
 import { allCNVocab, allENVocab, VocabWord } from '../data/vocabData';
@@ -146,10 +146,14 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
     const rate = customRateParam || speakingRate;
 
     const playAudioWithRetry = async (textToPlay: string, rateVal: string, isSecondPlay = false) => {
+      if (!isUserSignedIn()) {
+        playLocalFallback(textToPlay, rateVal);
+        return false;
+      }
       try {
         const response = await fetch('/api/synthesize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getFirebaseAuthHeaders(),
           body: JSON.stringify({ 
             text: textToPlay, 
             lang: lang === 'CN' ? 'CN' : 'EN',
@@ -157,6 +161,9 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
             rate: rateVal
           })
         });
+        if (!response.ok) {
+          throw new Error(`TTS HTTP ${response.status}`);
+        }
         const data = await response.json();
         if (data.audio) {
           const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
@@ -396,6 +403,14 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
         });
         if (!response.ok) {
           const errBody = await response.json().catch(() => ({}));
+          if (!shouldTryByok) {
+            void loadUserSubscription(true);
+          }
+          if (response.status === 402 || errBody.insufficientCredits) {
+            abortedForFallback = true;
+            setFallbackModal({ open: true, reason: 'insufficient_credits' });
+            return;
+          }
           if (response.status === 401 || errBody.authRequired) {
             abortedForFallback = true;
             setNeedsLoginMsg(true);
@@ -419,6 +434,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
             text: `ตรวจคำแปลด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK) • สิทธิ์สอบศัพท์วันนี้เหลือ ${nextQuota.remaining}/${nextQuota.limit} ครั้ง`,
           });
         } else {
+          void loadUserSubscription(true);
           setGradingNotice({
             type: 'credits',
             text: 'ตรวจคำแปลด้วย AI สำเร็จ (หัก 1 เครดิต)',
@@ -444,6 +460,9 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
       }
     } catch (e) {
       console.error("AI grading failed", e);
+      if (apiPayload.length > 0 && !shouldTryByok) {
+        void loadUserSubscription(true);
+      }
       const fallbackAnswers = { ...preliminaryAnswers };
       examWords.forEach(w => {
          const userT = (fallbackAnswers[w.id]?.userTranslation || '').trim().toLowerCase();
@@ -586,6 +605,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
         {examState === 'SETUP' && (
           <div className="max-w-5xl mx-auto flex justify-end mb-4">
              <button
+                id="tutorial-vocab-exam-history-btn"
                 onClick={async () => {
                   await fetchHistory();
                   setShowHistoryModal(true);
@@ -697,46 +717,48 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
                   </div>
                 </div>
 
-                {!isSignedIn ? (
-                  <div className="mb-3 p-3 rounded-xl border border-rose-200 bg-rose-50/90 text-xs text-rose-800 space-y-2">
-                    <div className="flex items-start gap-1.5 font-semibold">
-                      <Lock size={14} className="shrink-0 mt-0.5 text-rose-600" />
-                      <span>กรุณาเข้าสู่ระบบด้วย Google ก่อนเริ่มสอบศัพท์ (ระบบใช้ AI ตรวจคำแปล)</span>
+                <div id="tutorial-vocab-exam-byok-strip">
+                  {!isSignedIn ? (
+                    <div className="mb-3 p-3 rounded-xl border border-rose-200 bg-rose-50/90 text-xs text-rose-800 space-y-2">
+                      <div className="flex items-start gap-1.5 font-semibold">
+                        <Lock size={14} className="shrink-0 mt-0.5 text-rose-600" />
+                        <span>กรุณาเข้าสู่ระบบด้วย Google ก่อนเริ่มสอบศัพท์ (ระบบใช้ AI ตรวจคำแปล)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openLoginModal()}
+                        className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <LogIn size={14} /> เข้าสู่ระบบด้วย Google
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openLoginModal()}
-                      className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <LogIn size={14} /> เข้าสู่ระบบด้วย Google
-                    </button>
-                  </div>
-                ) : byokQuota.hasKey ? (
-                  <div className={`mb-3 px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
-                    byokQuota.canUseFree
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
-                  }`}>
-                    <span className="flex items-center gap-1.5 font-semibold">
-                      <Key size={13} />
-                      {byokQuota.canUseFree ? 'สิทธิ์ฟรี BYOK วันนี้' : 'ครบสิทธิ์ฟรี BYOK วันนี้'}
-                    </span>
-                    <span className="font-bold px-2 py-0.5 rounded-md bg-white/80">
-                      {byokQuota.canUseFree
-                        ? `ฟรี! เหลือ ${byokQuota.remaining}/${byokQuota.limit}`
-                        : `เหลือ 0/${byokQuota.limit} (1 เครดิต)`}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="mb-3 px-3 py-2 bg-amber-50 border border-amber-200/80 rounded-xl flex items-center justify-between text-xs text-amber-800">
-                    <span className="flex items-center gap-1.5 font-medium">
-                      ⚡ ค่าส่งตรวจข้อสอบ
-                    </span>
-                    <span className="font-bold bg-amber-200/80 px-2 py-0.5 rounded-md text-amber-900">
-                      1 เครดิต / ครั้ง
-                    </span>
-                  </div>
-                )}
+                  ) : byokQuota.hasKey ? (
+                    <div className={`mb-3 px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
+                      byokQuota.canUseFree
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}>
+                      <span className="flex items-center gap-1.5 font-semibold">
+                        <Key size={13} />
+                        {byokQuota.canUseFree ? 'สิทธิ์ฟรี BYOK วันนี้' : 'ครบสิทธิ์ฟรี BYOK วันนี้'}
+                      </span>
+                      <span className="font-bold px-2 py-0.5 rounded-md bg-white/80">
+                        {byokQuota.canUseFree
+                          ? `ฟรี! เหลือ ${byokQuota.remaining}/${byokQuota.limit}`
+                          : `เหลือ 0/${byokQuota.limit} (1 เครดิต)`}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mb-3 px-3 py-2 bg-amber-50 border border-amber-200/80 rounded-xl flex items-center justify-between text-xs text-amber-800">
+                      <span className="flex items-center gap-1.5 font-medium">
+                        ⚡ ค่าส่งตรวจข้อสอบ
+                      </span>
+                      <span className="font-bold bg-amber-200/80 px-2 py-0.5 rounded-md text-amber-900">
+                        1 เครดิต / ครั้ง
+                      </span>
+                    </div>
+                  )}
+                </div>
 
                 {needsLoginMsg && isSignedIn === false && (
                   <div className="mb-3 text-[11px] font-semibold text-rose-700 text-center">
@@ -827,6 +849,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
 
                       {/* Slow Speed (Turtle 🐢) */}
                       <button 
+                        id="tutorial-vocab-exam-slow-btn"
                         onClick={() => speakWord(currentWordObj.word, '-25%')}
                         className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold px-4 py-2.5 rounded-xl border border-amber-200 shadow-sm transition-all active:scale-95 text-xs"
                         title="ฟังความเร็วช้าพิเศษ 🐢"

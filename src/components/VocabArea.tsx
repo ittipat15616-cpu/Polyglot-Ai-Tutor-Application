@@ -328,7 +328,7 @@ export default function VocabArea({ activeLang }: VocabAreaProps) {
           
           {/* Resume Progress Banner */}
           {currentPage === 1 && bookmark && bookmark.data && bookmark.data.currentPage > 1 && (
-            <div className="bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+            <div id="tutorial-vocab-resume-banner" className="bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
               <div className="flex items-center gap-3.5">
                 <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
                   <Bookmark className="text-amber-300" size={22} />
@@ -364,6 +364,7 @@ export default function VocabArea({ activeLang }: VocabAreaProps) {
                         ระดับ {word.level}
                       </span>
                       <button
+                        id="tutorial-vocab-pin-btn"
                         onClick={() => {
                           const title = `คำที่ ${currentPage}: ${word.word} (ระดับ ${word.level})`;
                           const dataState = { currentPage, levelFilter };
@@ -392,7 +393,7 @@ export default function VocabArea({ activeLang }: VocabAreaProps) {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
+                  <div id="tutorial-vocab-eye-toggles" className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
                     {/* Word Display with eye toggle */}
                     <div className="flex flex-col items-center p-3 rounded-xl bg-slate-50/50 relative border border-gray-100">
                       <div className="text-xs font-semibold text-gray-400 mb-1 flex items-center gap-1.5">

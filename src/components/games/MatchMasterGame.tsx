@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, Clock, RefreshCw, Trophy, Sparkles, Volume2, CheckCircle2, Zap } from 'lucide-react';
 import { VocabWord } from '../../data/vocabData';
 import { playTTS } from "../../utils/audio";

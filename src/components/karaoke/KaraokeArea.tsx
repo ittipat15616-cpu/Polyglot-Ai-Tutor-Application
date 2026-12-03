@@ -55,25 +55,19 @@ import {
   getResetTimeLabelThai,
   syncByokDailyUsageWithFirestore,
 } from '../../services/byokService';
-import { deductCredit } from '../../services/subscriptionService';
+import { deductCredit, loadUserSubscription } from '../../services/subscriptionService';
 import { auth } from '../../firebase';
 import { openLoginModal } from '../../services/authHeaders';
+import { isAdminEmail } from '../../types/subscription';
 import ByokQuotaFallbackModal, { QuotaFallbackReason } from '../ByokQuotaFallbackModal';
 import KaraokeStudio from './KaraokeStudio';
+import { emitTutorialContext } from '../../utils/tutorialContext';
 
 interface KaraokeAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
 }
 
 type LobbyTab = 'curated' | 'community' | 'youtube' | 'favorites' | 'history';
-
-const ADMIN_EMAILS = new Set([
-  'ittipat15616@gmail.com',
-  'weeranan172550@gmail.com',
-  'nongrily@gmail.com',
-  'mimi.benyapa@gmail.com',
-  'tpimlapat69@gmail.com',
-]);
 
 function formatDurationBadge(sec?: number): string {
   const s = Math.max(0, Math.round(sec || 0));
@@ -150,6 +144,10 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
     }
   }, [currentLang]);
 
+  useEffect(() => {
+    emitTutorialContext('karaoke', activeSong ? 'studio' : 'lobby');
+  }, [activeSong]);
+
   const refreshCommunitySongs = async () => {
     setIsLoadingCommunity(true);
     try {
@@ -183,7 +181,15 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
     };
   }, []);
 
-  const isAdminUser = Boolean(auth.currentUser?.email && ADMIN_EMAILS.has(auth.currentUser.email));
+  const [isAdminUser, setIsAdminUser] = useState<boolean>(() => isAdminEmail(auth.currentUser?.email));
+
+  useEffect(() => {
+    const syncAdminFlag = () => setIsAdminUser(isAdminEmail(auth.currentUser?.email));
+    syncAdminFlag();
+    window.addEventListener('subscription_updated', syncAdminFlag);
+    return () => window.removeEventListener('subscription_updated', syncAdminFlag);
+  }, []);
+
   const favoriteKeySet = useMemo(() => new Set(favorites.map((f) => f.songKey)), [favorites]);
 
   const totalCuratedForLang = useMemo(
@@ -305,17 +311,29 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
         resolved: job.resolved,
         difficulty: job.difficulty,
         useByokQuota: mode === 'byok_free',
+        isCurated: mode === 'curated_free',
       });
 
       if (mode === 'byok_free' && !result.cached) {
-        await consumeByokFreeQuota('karaoke_translate');
+        if (!result.byokUsage) {
+          await consumeByokFreeQuota('karaoke_translate');
+        }
         const nextQuota = getByokQuotaStatus('karaoke_translate');
         setByokQuota(nextQuota);
         setStudioByokNotice(
           `ใช้สิทธิ์ฟรี BYOK แปลเพลงใหม่สำเร็จ (0 เครดิต) • สิทธิ์แปลเพลงใหม่วันนี้เหลือ ${nextQuota.remaining}/${nextQuota.limit} เพลง`
         );
+      } else if (mode === 'curated_free' && !result.cached && result.usedByok) {
+        const currentQuota = getByokQuotaStatus('karaoke_translate');
+        setByokQuota(currentQuota);
+        setStudioByokNotice(
+          `แปลเพลงแนะนำด้วยคีย์ BYOK ของคุณฟรี (0 เครดิต • ไม่หักสิทธิ์แปลเพลงใหม่ ${currentQuota.remaining}/${currentQuota.limit} เพลง/วัน)`
+        );
       } else {
         setStudioByokNotice(null);
+        if (mode === 'paid_credits' && !result.subscription) {
+          void loadUserSubscription(true);
+        }
       }
 
       setCachedKeys((prev) => {
@@ -332,12 +350,23 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
         }, 600);
       }
     } catch (err: any) {
+      if (mode === 'paid_credits') {
+        void loadUserSubscription(true);
+      }
+      if (err?.status === 402 || err?.insufficientCredits) {
+        setPendingCreditJob(job);
+        setFallbackModal({ open: true, reason: 'insufficient_credits' });
+        return;
+      }
       if (err?.authRequired || (err?.status === 401 && !err?.byokInvalidKey)) {
         setNeedsLogin(true);
         setLoadError(err?.message || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI แปลเพลงใหม่ครับ');
         return;
       }
-      if (mode === 'byok_free' && (err?.byokQuotaExhausted || err?.byokInvalidKey || err?.status === 429)) {
+      if (
+        (mode === 'byok_free' || mode === 'curated_free') &&
+        (err?.byokQuotaExhausted || err?.byokInvalidKey || err?.status === 429)
+      ) {
         setPendingCreditJob(job);
         setFallbackModal({ open: true, reason: 'byok_google_429' });
         return;
@@ -372,14 +401,23 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
       return;
     }
 
-    // Curated 100 songs: ALWAYS FREE for signed-in users (as promised: "คลังเพลงในระบบฟรีทุกคน")
+    const quota = getByokQuotaStatus('karaoke_translate');
+
+    // Curated 100 songs (uncached):
+    // - With BYOK: FREE using user's BYOK key (does NOT consume 10/day new-song quota)
+    // - Without BYOK: requires 2 credits (or connecting BYOK) to translate and cache
     if (job.isCurated) {
-      await runTranslationJob(job, 'curated_free');
+      if (quota.hasKey) {
+        await runTranslationJob(job, 'curated_free');
+        return;
+      }
+      setLoadingStage(null);
+      setPendingCreditJob(job);
+      setFallbackModal({ open: true, reason: 'no_byok_credit_confirm' });
       return;
     }
 
     // Brand-new uncached YouTube song:
-    const quota = getByokQuotaStatus('karaoke_translate');
     if (quota.hasKey && quota.canUseFree) {
       await runTranslationJob(job, 'byok_free');
       return;
@@ -623,6 +661,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
 
             {/* BYOK / Credit Policy Status Strip */}
             <div
+              id="tutorial-karaoke-byok-strip"
               className={`rounded-2xl border px-4 py-3 flex items-center gap-3 shrink-0 ${
                 byokQuota.hasKey
                   ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
@@ -662,7 +701,11 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
           </div>
 
           {/* Search Curated OR Any YouTube Song / URL */}
-          <form onSubmit={handleYouTubeSearch} className="flex flex-col sm:flex-row gap-2.5">
+          <form
+            id="tutorial-karaoke-search"
+            onSubmit={handleYouTubeSearch}
+            className="flex flex-col sm:flex-row gap-2.5"
+          >
             <div className="relative flex-1">
               <Search size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -727,7 +770,10 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
 
         {/* Navigation Tabs (Strictly scoped to top-bar activeLang: EN or CN) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex bg-white p-1 rounded-2xl border border-slate-200 shadow-2xs overflow-x-auto max-w-full">
+          <div
+            id="tutorial-karaoke-tabs"
+            className="inline-flex bg-white p-1 rounded-2xl border border-slate-200 shadow-2xs overflow-x-auto max-w-full"
+          >
             <button
               type="button"
               onClick={() => setLobbyTab('curated')}
@@ -803,7 +849,10 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
         {lobbyTab === 'curated' && (
           <div className="space-y-4">
             {/* Compact Difficulty & Mood Filter Row */}
-            <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
+            <div
+              id="tutorial-karaoke-filters"
+              className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-wrap items-center gap-3 text-xs"
+            >
               <div className="flex items-center gap-1.5 text-slate-500 font-bold">
                 <SlidersHorizontal size={14} />
                 <span>ตัวกรอง:</span>
@@ -858,7 +907,10 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({ activeLang }) => {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div
+                id="tutorial-karaoke-song-grid"
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+              >
                 {filteredCuratedSongs.map((song) => {
                   const songKey = makeClientSongCacheKey({ curatedId: song.id });
                   const isCached = cachedKeys.has(songKey);

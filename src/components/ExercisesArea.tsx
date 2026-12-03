@@ -279,7 +279,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
           <h2 className="text-2xl font-bold text-gray-900 mb-2">{selectedCNLevel} (มี 2 เล่ม)</h2>
           <p className="text-gray-500 mb-8">กรุณาเลือกเล่มที่ต้องการเรียนรู้</p>
           
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl">
+          <div id="tutorial-exercises-cn-books" className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl">
             <button
               onClick={() => setSelectedCNBook('1')}
               className="bg-white border border-gray-200 rounded-3xl p-8 flex flex-col items-center justify-center gap-4 hover:border-red-500 hover:shadow-lg transition-all text-center group"
@@ -400,7 +400,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
       <div className="flex flex-col h-full w-full max-w-4xl mx-auto pb-10">
         {/* Resume Lesson Banner */}
         {bookmark && bookmark.data && (
-          <div className="mb-6 bg-gradient-to-r from-red-600 via-rose-700 to-amber-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+          <div id="tutorial-exercises-resume-banner" className="mb-6 bg-gradient-to-r from-red-600 via-rose-700 to-amber-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
             <div className="flex items-center gap-3.5">
               <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
                 <Bookmark className="text-amber-300" size={22} />
@@ -429,7 +429,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
           {hskLevels.map((level) => (
             <button
               key={level.id}
-              id={level.id === 'HSK1' ? 'tutorial-hsk1-card' : undefined}
+              id={level.id === 'HSK1' ? 'tutorial-hsk1-card' : (level.id === 'HSK4' ? 'tutorial-exercises-cn-hsk4-card' : undefined)}
               onClick={() => setSelectedCNLevel(level.id)}
               className="bg-white border border-gray-200 rounded-3xl p-6 flex flex-col items-start gap-4 hover:border-red-500 hover:shadow-lg transition-all text-left"
             >
@@ -1559,7 +1559,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
     <div className="flex flex-col h-full w-full max-w-4xl mx-auto pb-10">
       {/* Resume Lesson Banner */}
       {bookmark && bookmark.data && (
-        <div className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
+        <div id="tutorial-exercises-resume-banner" className="mb-6 bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-700 text-white p-4 sm:p-5 rounded-2xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-4 animate-in fade-in duration-300">
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-11 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center shrink-0">
               <Bookmark className="text-amber-300" size={22} />
@@ -1584,11 +1584,11 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
       <h2 className="text-2xl font-bold text-gray-900 mb-2">บทเรียนภาษาอังกฤษ (English Lessons)</h2>
       <p className="text-gray-500 mb-8">เลือกทักษะที่คุณต้องการเรียนรู้และฝึกฝน</p>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div id="tutorial-exercises-en-skills" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {skills.map((skill) => (
           <button
             key={skill.id}
-            id={skill.id === 'grammar' ? 'tutorial-lesson-grammar' : undefined}
+            id={skill.id === 'grammar' ? 'tutorial-lesson-grammar' : (skill.id === 'voa' ? 'tutorial-exercises-voa-card' : undefined)}
             onClick={() => setSelectedSkill(skill.name)}
             className="bg-white border border-gray-200 rounded-3xl p-6 flex flex-col items-start gap-4 hover:border-indigo-500 hover:shadow-lg transition-all text-left"
           >

@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { X, AlertCircle, Crown, Zap, Key } from 'lucide-react';
 
 interface InsufficientCreditsModalProps {
@@ -71,6 +71,10 @@ export default function InsufficientCreditsModal({
               <span>🎬 ใส่ซับวิดีโอด้วย Gemini AI</span>
               <span className="font-bold text-amber-600">5 เครดิต / ครั้ง</span>
             </div>
+            <div className="flex items-center justify-between font-medium pt-1.5 border-t border-slate-200/70">
+              <span>🔑 คอลโหมด BYOK (ตามแพ็กเกจ)</span>
+              <span className="font-bold text-teal-700">1 cr / 2-5 นาที • Plus/ตลอดชีพ ฟรี</span>
+            </div>
           </div>
 
           {/* Action Buttons (2 ปุ่ม: ซ้าย = อัปเกรดแพลน, ขวา = เติมเครดิต) */}
@@ -100,7 +104,7 @@ export default function InsufficientCreditsModal({
             </button>
           </div>
 
-          {/* BYOK Unlimited Call Shortcut */}
+          {/* BYOK Shortcut */}
           <button
             type="button"
             onClick={() => {
@@ -110,7 +114,7 @@ export default function InsufficientCreditsModal({
             className="mt-3 w-full py-2.5 px-3 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
           >
             <Key size={14} className="text-amber-600 shrink-0" />
-            <span>หรือเชื่อมต่อ API Key ส่วนตัว (BYOK) เพื่อคอล AI ฟรีไม่อั้นทุกแพ็กเกจ</span>
+            <span>เชื่อมต่อ API Key (BYOK) • Plus / BYOK ตลอดชีพ / ทดลอง 1 เดือน คอลฟรีไม่อั้น</span>
           </button>
         </motion.div>
       </div>

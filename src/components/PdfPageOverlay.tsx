@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { Stage, Layer, Line, Text } from 'react-konva';
+import { showPrompt } from './AppDialogProvider';
 
 export type ToolType = 'pointer' | 'pen' | 'text' | 'eraser';
 
@@ -66,33 +67,29 @@ export default function PdfPageOverlay({
         strokeWidth: tool === 'eraser' ? 20 : 3
       });
     } else if (tool === 'text') {
-      const newText: DrawingText = {
-        id: Date.now().toString(),
-        x,
-        y,
-        text: 'พิมพ์ข้อความ...',
-        color,
-        fontSize: 16
-      };
-      onUpdateAnnotations({
-        ...annotations,
-        texts: [...annotations.texts, newText]
-      });
-      // A quick hack: prompt for text right away
-      const text = window.prompt('ใส่ข้อความ:', '');
-      if (text) {
-        newText.text = text;
-        onUpdateAnnotations({
-          ...annotations,
-          texts: [...annotations.texts, newText]
+      void (async () => {
+        const text = await showPrompt({
+          title: 'เพิ่มข้อความบนเอกสาร',
+          message: 'พิมพ์ข้อความที่ต้องการวางลงบนหน้านี้',
+          placeholder: 'ใส่ข้อความ...',
+          confirmLabel: 'เพิ่มข้อความ',
+          cancelLabel: 'ยกเลิก',
         });
-      } else {
-        // Cancelled
-        onUpdateAnnotations({
-          ...annotations,
-          texts: annotations.texts
-        });
-      }
+        if (text && text.trim()) {
+          const newText: DrawingText = {
+            id: Date.now().toString(),
+            x,
+            y,
+            text: text.trim(),
+            color,
+            fontSize: 16,
+          };
+          onUpdateAnnotations({
+            ...annotations,
+            texts: [...annotations.texts, newText],
+          });
+        }
+      })();
     }
   };
 

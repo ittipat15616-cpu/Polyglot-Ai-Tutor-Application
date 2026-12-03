@@ -222,7 +222,10 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Control Strip */}
-      <div className="bg-white border border-indigo-100 rounded-2xl p-4 space-y-3">
+      <div
+        id="tutorial-translate-polish-controls"
+        className="bg-white border border-indigo-100 rounded-2xl p-4 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold text-slate-500">ภาษาของประโยค:</span>
@@ -295,7 +298,10 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Left: User Draft */}
-        <div className="bg-white border border-indigo-100 rounded-2xl flex flex-col min-h-[260px]">
+        <div
+          id="tutorial-translate-polish-draft"
+          className="bg-white border border-indigo-100 rounded-2xl flex flex-col min-h-[260px]"
+        >
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
             <span className="text-xs font-bold text-slate-600">ประโยคที่คุณแต่งไว้ (Draft)</span>
             <div className="flex items-center gap-2">
@@ -368,7 +374,10 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
         </div>
 
         {/* Right: Polished Native Output */}
-        <div className="bg-indigo-50/35 border border-indigo-100 rounded-2xl flex flex-col min-h-[260px]">
+        <div
+          id="tutorial-translate-polish-output"
+          className="bg-indigo-50/35 border border-indigo-100 rounded-2xl flex flex-col min-h-[260px]"
+        >
           <div className="px-4 py-3 border-b border-indigo-100/80 flex items-center justify-between">
             <span className="text-xs font-bold text-indigo-800 inline-flex items-center gap-1.5">
               <Sparkles size={13} className="text-indigo-600" />

@@ -6,8 +6,24 @@ import http from "http";
 import https from "https";
 import fs from "fs";
 import os from "os";
-import { synthesizeEdgeTTS } from "./src/server/edgeTTS";
+import crypto from "crypto";
+import {
+  MAX_TTS_TEXT_LENGTH,
+  sanitizeEdgeRate,
+  sanitizeEdgeVoice,
+  synthesizeEdgeTTS,
+} from "./src/server/edgeTTS";
+import {
+  aiHeavyRateLimiter,
+  apiGeneralLimiter,
+  authCheckLimiter,
+  proxyRateLimiter,
+  ttsRateLimiter,
+} from "./src/server/rateLimiter";
+import { BoundedLruCache } from "./src/server/lruCache";
 import { registerKaraokeRoutes } from "./src/server/karaokeRoutes";
+import { handleDuoLiveConnection } from "./src/server/duoLiveHandler";
+import { handleClassroomLiveConnection } from "./src/server/classroomLiveHandler";
 import {
   BYOK_FLASH_MODEL_CHAIN,
   ByokInvalidKeyError,
@@ -29,8 +45,24 @@ import {
 import { WebSocketServer, WebSocket } from "ws";
 import { PDFDocument } from 'pdf-lib';
 import { GoogleGenAI, LiveServerMessage, Modality, Type, ThinkingLevel } from "@google/genai";
-import { initializeApp, applicationDefault, getApps } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { getAdminFirestore, verifyAdminFirestoreConnectivity } from "./src/server/firebaseAdmin";
+import {
+  getOrInitializeUserSubscription,
+  deductServerCreditsAtomic,
+  refundServerCreditsAtomic,
+  verifyAndApplySlipPayment,
+  applyOwnerSimulation,
+  verifyAdminDashboardAccess,
+  getAdminDashboardSnapshot,
+  extractDeviceTrialContextFromRequest,
+  getServerByokLiveRates,
+  chargeByokLiveUploadAtomic,
+} from "./src/server/billingService";
+import {
+  getServerByokDailyUsage,
+  reserveAiExecution,
+  type ReserveAiResult,
+} from "./src/server/aiBillingGuard";
 import imageManifest from "./src/data/image_manifest.json";
 
 process.on('uncaughtException', (err: any) => {
@@ -40,27 +72,17 @@ process.on('unhandledRejection', (reason: any, promise) => {
   console.error('Unhandled Rejection:', reason?.message || reason);
 });
 
-// Initialize Firebase Admin (with fallback to memory if not configured)
-let db: FirebaseFirestore.Firestore | null = null;
-try {
-  if (process.env.FIREBASE_PROJECT_ID || process.env.FIREBASE_CONFIG) {
-    if (getApps().length === 0) {
-      initializeApp({
-        credential: applicationDefault()
-      });
-    }
-    db = getFirestore();
-    console.log("Firebase Admin initialized successfully.");
-  } else {
-    console.warn("Firebase config not found, falling back to in-memory store.");
-  }
-} catch (e) {
-  console.warn("Firebase Admin init failed:", e);
+// Initialize Firebase Admin connected explicitly to the app's Named Firestore Database
+const db = getAdminFirestore();
+if (db) {
+  void verifyAdminFirestoreConnectivity();
+} else {
+  console.warn("Firebase Admin Firestore unavailable, falling back to in-memory store.");
 }
 
 // Initialize Gemini lazily to avoid crash on startup when GEMINI_API_KEY is not set yet
 // Server-only paid API key client: strictly ignores any user BYOK key (used for grading, subtitles, learning plan, slip verification, chat)
-export function getServerGeminiClient(): GoogleGenAI {
+export function getServerGeminiClient(apiVersion: "v1beta" | "v1" = "v1beta"): GoogleGenAI {
   const apiKey =
     process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 10
       ? process.env.GEMINI_API_KEY.trim()
@@ -72,6 +94,7 @@ export function getServerGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      apiVersion,
       headers: {
         'User-Agent': 'aistudio-build',
       }
@@ -134,26 +157,118 @@ const aiProxyHandler = {
 };
 const ai: GoogleGenAI = new Proxy({}, aiProxyHandler) as any;
 
-// Add a simple in-memory session store for tracking conversation history across reconnects
-const sessionMemoryStore = new Map<string, string[]>();
-const greetedClientStore = new Set<string>();
+// Bounded LRU+TTL in-memory session stores for tracking conversation history & greeting flags across reconnects
+const sessionMemoryStore = new BoundedLruCache<string, string[]>({
+  maxEntries: 500,
+  ttlMs: 12 * 60 * 60 * 1000,
+});
+const greetedClientStore = new BoundedLruCache<string, true>({
+  maxEntries: 2000,
+  ttlMs: 24 * 60 * 60 * 1000,
+});
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: "60mb" }));
+  // Trust first reverse-proxy hop (Cloud Run / load balancer) so req.ip reflects real client IP
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+
+  // Standard HTTP security headers (iframe-compatible for AI Studio preview)
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("X-DNS-Prefetch-Control", "off");
+    res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()");
+    const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+    if (req.secure || forwardedProto === "https") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  });
+
+  // Strict per-route JSON body limits (replaces unsafe global 60mb parser)
+  const ROUTE_JSON_LIMITS: Record<string, { limit: string; requireAuthBeforeParse?: boolean }> = {
+    "/api/generate-subtitles": { limit: "60mb", requireAuthBeforeParse: true },
+    "/api/grade-speaking": { limit: "50mb", requireAuthBeforeParse: true },
+    "/api/verify-slip": { limit: "10mb", requireAuthBeforeParse: true },
+    "/api/translate/image": { limit: "10mb", requireAuthBeforeParse: true },
+    "/api/shadowing/analyze": { limit: "8mb", requireAuthBeforeParse: true },
+    "/api/translate/transcribe": { limit: "6mb", requireAuthBeforeParse: true },
+    "/api/reading/analyze": { limit: "1mb" },
+    "/api/grade-writing": { limit: "1mb" },
+    "/api/grade-writing-batch": { limit: "1mb" },
+    "/api/grade-vocab": { limit: "1mb" },
+    "/api/roleplay-report": { limit: "1mb" },
+    "/api/duo-summary": { limit: "1mb" },
+    "/api/classroom-summary": { limit: "1mb" },
+    "/api/karaoke/translate": { limit: "1mb" },
+    "/api/translate/ai": { limit: "256kb" },
+    "/api/translate/basic": { limit: "256kb" },
+    "/api/synthesize": { limit: "64kb" },
+    "/api/karaoke/resolve": { limit: "64kb" },
+    "/api/roleplay-custom-mission": { limit: "64kb" },
+    "/api/billing/owner-simulate": { limit: "32kb" },
+    "/api/karaoke/lrc-search": { limit: "32kb" },
+    "/api/karaoke/explain-word": { limit: "32kb" },
+    "/api/validate-key": { limit: "16kb" },
+    "/api/admin/verify-access": { limit: "16kb" },
+  };
+  const DEFAULT_JSON_LIMIT = "512kb";
+  const jsonParserCache = new Map<string, express.RequestHandler>();
+  const getJsonParserForLimit = (limit: string): express.RequestHandler => {
+    let parser = jsonParserCache.get(limit);
+    if (!parser) {
+      parser = express.json({ limit });
+      jsonParserCache.set(limit, parser);
+    }
+    return parser;
+  };
+
+  // Baseline sliding-window rate limiter across all /api/* routes
+  app.use("/api", apiGeneralLimiter);
+
+  // Path-aware JSON parser: authenticates before buffering >1MB uploads to block unauthenticated RAM DoS
+  app.use((req, res, next) => {
+    if (!req.path.startsWith("/api/")) return next();
+    const policy = ROUTE_JSON_LIMITS[req.path];
+    const parser = getJsonParserForLimit(policy?.limit || DEFAULT_JSON_LIMIT);
+    if (policy?.requireAuthBeforeParse) {
+      return requireFirebaseAuth(req, res, (authErr?: any) => {
+        if (authErr) return next(authErr);
+        return parser(req, res, next);
+      });
+    }
+    return parser(req, res, next);
+  });
+
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err && req.path.startsWith("/api/")) {
       const status = err.status || err.statusCode || 400;
       const msg =
         err.type === "entity.too.large"
-          ? "ไฟล์เสียงมีขนาดใหญ่เกินกำหนด (สูงสุด 60 MB) กรุณาตัดหรืออัดคลิปให้สั้นลงครับ"
+          ? "ขนาดข้อมูลที่ส่งเกินขีดจำกัดของช่องทางนี้ กรุณาลดขนาดไฟล์หรือข้อความแล้วลองใหม่ครับ"
           : err.message || "คำขอไม่ถูกต้อง";
       return res.status(status).json({ error: msg });
     }
     next(err);
   });
+
+  const IELTS_EXAM_ID_REGEX = /^IELTS_Mock_Test_([1-9]|[1-4][0-9]|50)$/;
+  const sanitizeIeltsExamId = (rawExamId: unknown): { valid: boolean; value: string | null } => {
+    if (rawExamId === undefined || rawExamId === null || rawExamId === "") {
+      return { valid: true, value: null };
+    }
+    if (typeof rawExamId !== "string") {
+      return { valid: false, value: null };
+    }
+    const trimmed = rawExamId.trim();
+    if (!IELTS_EXAM_ID_REGEX.test(trimmed)) {
+      return { valid: false, value: null };
+    }
+    return { valid: true, value: trimmed };
+  };
 
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
@@ -166,7 +281,7 @@ async function startServer() {
   });
 
   // Validate user-provided Gemini API Key (BYOK) — requires signed-in Google account
-  app.post("/api/validate-key", express.json(), requireFirebaseAuth, async (req, res) => {
+  app.post("/api/validate-key", requireFirebaseAuth, authCheckLimiter, async (req, res) => {
     try {
       const { apiKey } = req.body;
       if (!apiKey || typeof apiKey !== "string" || apiKey.trim().length < 15) {
@@ -238,16 +353,23 @@ async function startServer() {
   });
 
 
-  const ttsCache = new Map<string, string>();
+  // Bounded LRU+TTL RAM cache for synthesized base64 TTS clips (max 300 entries, 25 MB, 6h TTL)
+  const ttsCache = new BoundedLruCache<string, string>({
+    maxEntries: 300,
+    maxTotalBytes: 25 * 1024 * 1024,
+    ttlMs: 6 * 60 * 60 * 1000,
+    sizeOf: (v) => v.length,
+  });
 
-  app.post("/api/generate-subtitles", requireFirebaseAuth, express.json({ limit: "60mb" }), async (req, res) => {
+  app.post("/api/generate-subtitles", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { audioBase64, mimeType, durationSec, useByokQuota, byokKey } = req.body;
       if (!audioBase64 || typeof audioBase64 !== "string") {
         return res.status(400).json({ error: "ไม่พบข้อมูลเสียงสำหรับสร้างซับไตเติ้ล" });
       }
 
-      const isByokMode = Boolean(useByokQuota && typeof byokKey === "string" && byokKey.trim().length > 10);
+      const isByokMode = Boolean(useByokQuota && typeof byokKey === "string" && byokKey.trim().length > 15);
       const numericDuration = Number(durationSec || 0);
 
       // Strict server-side safety guard for BYOK Free Tier (max 5 minutes + 5s rounding grace, max 18MB base64 < 20MB inlineData cap)
@@ -265,6 +387,16 @@ async function startServer() {
             error: "ไฟล์เสียงมีขนาดใหญ่เกินเกณฑ์สิทธิ์ฟรี BYOK (สูงสุด 18 MB) กรุณาเลือกใช้ 5 เครดิต หรือโหมดฟรีบนเครื่องแทนครับ",
           });
         }
+      }
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "video_subtitle",
+        creditCost: 5,
+        preferByok: isByokMode,
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const prompt = `You are a professional Thai/English/Chinese video editor creating real-time burn-in subtitles for a Polyglot AI Tutor product demo / language learning video.
@@ -315,12 +447,13 @@ CRITICAL RULES:
           responseMimeType: "application/json",
           responseSchema: subtitleSchema,
         },
-        useByokQuota: isByokMode,
-        byokKey: isByokMode ? byokKey.trim() : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "hydrogen",
-        serverDefaultModel: "gemini-3.8-flash",
+        serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.LOW,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
       });
 
       const parsedRaw = safeParseGeminiJson<any>(aiResult.text || "[]", []);
@@ -346,8 +479,28 @@ CRITICAL RULES:
         })
         .sort((a, b) => a.startSec - b.startSec);
 
-      return res.json({ subtitles: cues, usedByok: isByokMode, modelUsed: aiResult.modelUsed });
+      if (cues.length === 0) {
+        await reservation.rollback();
+        return res.json({
+          subtitles: cues,
+          usedByok: reservation.mode === "byok",
+          modelUsed: aiResult.modelUsed,
+          refunded: reservation.mode === "credits",
+        });
+      }
+
+      const settled = await reservation.commitSuccess();
+      return res.json({
+        subtitles: cues,
+        usedByok: reservation.mode === "byok",
+        modelUsed: aiResult.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({
           byokInvalidKey: true,
@@ -369,16 +522,24 @@ CRITICAL RULES:
     }
   });
 
-  app.post("/api/chat", requireFirebaseAuth, express.json(), async (_req, res) => {
-    // Disabled legacy endpoint so unbilled direct calls can never consume the owner's server API key
-    return res.status(410).json({
-      error: "ช่องทางแชทเก่ายกเลิกการใช้งานแล้ว กรุณาใช้งานผ่านโหมดคอลสด AI ในแอปครับ",
-    });
-  });
-
-  app.post("/api/grade-vocab", requireFirebaseAuth, async (req, res) => {
+  app.post("/api/grade-vocab", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { answers, lang, useByokQuota, byokKey } = req.body;
+      if (!Array.isArray(answers) || answers.length === 0) {
+        return res.json([]);
+      }
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "vocab_exam",
+        creditCost: 1,
+        preferByok: Boolean(useByokQuota),
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
       const prompt = `You are an extremely encouraging, highly flexible, and intelligent language evaluator for a language learning app.
 The student has translated several vocabulary words from ${lang} to another language (usually Thai).
 
@@ -405,12 +566,13 @@ ${JSON.stringify(answers, null, 2)}`;
 
       const aiRes = await generateContentWithByokFallback({
         contents: prompt,
-        useByokQuota: Boolean(useByokQuota),
-        byokKey: byokKey || null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.1-pro-preview",
+        serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.HIGH,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: {
@@ -428,8 +590,12 @@ ${JSON.stringify(answers, null, 2)}`;
       });
 
       const parsed = safeParseGeminiJson(aiRes.text || "[]");
+      await reservation.commitSuccess();
       res.json(Array.isArray(parsed) ? parsed : []);
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("Vocab Grade Error:", e);
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({ error: e.message, byokInvalidKey: true });
@@ -445,10 +611,37 @@ ${JSON.stringify(answers, null, 2)}`;
     }
   });
 
-  app.post("/api/grade-speaking", requireFirebaseAuth, express.json({ limit: "200mb" }), async (req, res) => {
+  app.post("/api/grade-speaking", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { audios, examId, useByokQuota, byokKey } = req.body;
-      if (!audios || audios.length === 0) return res.status(400).json({ error: "Missing audio" });
+      if (!Array.isArray(audios) || audios.length === 0) return res.status(400).json({ error: "Missing audio" });
+
+      const parsedExamId = sanitizeIeltsExamId(examId);
+      if (!parsedExamId.valid) {
+        return res.status(400).json({ error: "รหัสชุดข้อสอบ (examId) ไม่ถูกต้อง" });
+      }
+      const safeExamId = parsedExamId.value;
+
+      if (Boolean(useByokQuota)) {
+        const totalAudioBytes = audios.reduce((sum: number, a: any) => sum + String(a?.base64 || "").length, 0);
+        if (totalAudioBytes > 18 * 1024 * 1024) {
+          return res.status(413).json({
+            error: "ไฟล์เสียงสอบพูดมีขนาดรวมเกินเกณฑ์ Free Tier (18 MB) กรุณาอัดเสียงให้กระชับขึ้นหรือเลือกใช้เครดิตในแอปครับ",
+          });
+        }
+      }
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "mock_test",
+        creditCost: 3,
+        preferByok: Boolean(useByokQuota),
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
       const prompt = `You are an expert IELTS examiner. Listen to the following IELTS Speaking response(s) and grade it.
 First, provide a transcript of what the user said (and infer the question they are answering if possible).
 Then, evaluate based on Fluency and Coherence, Lexical Resource, Grammatical Range and Accuracy, and Pronunciation.
@@ -466,9 +659,9 @@ Provide the result strictly in this JSON format (no markdown tags):
         parts.push({ inlineData: { data: audio.base64, mimeType: audio.mimeType || "audio/webm" } });
       }
 
-      if (examId) {
+      if (safeExamId) {
         try {
-          const pdfUrl = `https://firebasestorage.googleapis.com/v0/b/polyglot-ai-tuto.firebasestorage.app/o/IELTS_Mock_Tests%2F${examId}%2FSpeaking_Full.pdf?alt=media`;
+          const pdfUrl = `https://firebasestorage.googleapis.com/v0/b/polyglot-ai-tuto.firebasestorage.app/o/IELTS_Mock_Tests%2F${encodeURIComponent(safeExamId)}%2FSpeaking_Full.pdf?alt=media`;
           const pdfRes = await fetch(pdfUrl);
           if (pdfRes.ok) {
             const buffer = Buffer.from(await pdfRes.arrayBuffer());
@@ -494,30 +687,31 @@ Provide the result strictly in this JSON format (no markdown tags):
         }
       }
 
-      if (Boolean(useByokQuota)) {
-        const totalAudioBytes = audios.reduce((sum: number, a: any) => sum + String(a?.base64 || "").length, 0);
-        if (totalAudioBytes > 18 * 1024 * 1024) {
-          return res.status(413).json({
-            error: "ไฟล์เสียงสอบพูดมีขนาดรวมเกินเกณฑ์ Free Tier (18 MB) กรุณาอัดเสียงให้กระชับขึ้นหรือเลือกใช้เครดิตในแอปครับ",
-          });
-        }
-      }
-
       const aiRes = await generateContentWithByokFallback({
         contents: parts,
-        useByokQuota: Boolean(useByokQuota),
-        byokKey: byokKey || null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "hydrogen",
-        serverDefaultModel: "gemini-3.1-pro-preview",
+        serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.HIGH,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
         },
       });
 
-      res.json(safeParseGeminiJson(aiRes.text || "{}"));
+      const parsed = safeParseGeminiJson<Record<string, any>>(aiRes.text || "{}", {});
+      const settled = await reservation.commitSuccess();
+      res.json({
+        ...parsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("Gemini API Error in Speaking:", e);
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({ error: e.message, byokInvalidKey: true });
@@ -532,14 +726,35 @@ Provide the result strictly in this JSON format (no markdown tags):
     }
   });
 
-  app.post("/api/grade-writing", requireFirebaseAuth, async (req, res) => {
+  app.post("/api/grade-writing", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { prompt, examId, useByokQuota, byokKey } = req.body;
+      if (!prompt || typeof prompt !== "string" || prompt.trim().length < 2) {
+        return res.status(400).json({ error: "Missing writing prompt" });
+      }
+
+      const parsedExamId = sanitizeIeltsExamId(examId);
+      if (!parsedExamId.valid) {
+        return res.status(400).json({ error: "รหัสชุดข้อสอบ (examId) ไม่ถูกต้อง" });
+      }
+      const safeExamId = parsedExamId.value;
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "mock_test",
+        creditCost: 3,
+        preferByok: Boolean(useByokQuota),
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
       const parts: any[] = [{ text: prompt }];
 
-      if (examId) {
+      if (safeExamId) {
         try {
-          const pdfUrl = `https://firebasestorage.googleapis.com/v0/b/polyglot-ai-tuto.firebasestorage.app/o/IELTS_Mock_Tests%2F${examId}%2FWriting_Full.pdf?alt=media`;
+          const pdfUrl = `https://firebasestorage.googleapis.com/v0/b/polyglot-ai-tuto.firebasestorage.app/o/IELTS_Mock_Tests%2F${encodeURIComponent(safeExamId)}%2FWriting_Full.pdf?alt=media`;
           const pdfRes = await fetch(pdfUrl);
           if (pdfRes.ok) {
             const buffer = Buffer.from(await pdfRes.arrayBuffer());
@@ -571,19 +786,29 @@ Provide the result strictly in this JSON format (no markdown tags):
 
       const aiRes = await generateContentWithByokFallback({
         contents: parts,
-        useByokQuota: Boolean(useByokQuota),
-        byokKey: byokKey || null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "hydrogen",
-        serverDefaultModel: "gemini-3.1-pro-preview",
+        serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.HIGH,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
         },
       });
 
-      res.json(safeParseGeminiJson(aiRes.text || "{}"));
+      const parsed = safeParseGeminiJson<Record<string, any>>(aiRes.text || "{}", {});
+      const settled = await reservation.commitSuccess();
+      res.json({
+        ...parsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("Gemini API Error in Writing:", e);
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({ error: e.message, byokInvalidKey: true });
@@ -599,11 +824,22 @@ Provide the result strictly in this JSON format (no markdown tags):
   });
 
   // Batch writing grader for HSK4 (Q96-100) and HSK5 (Q99-100): grades all writing items in ONE single AI request (huge RPM/RPD saver for BYOK free keys!)
-  app.post("/api/grade-writing-batch", requireFirebaseAuth, async (req, res) => {
+  app.post("/api/grade-writing-batch", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { level, items, useByokQuota, byokKey } = req.body;
       if (!Array.isArray(items) || items.length === 0) {
         return res.json({ results: [] });
+      }
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "mock_test",
+        creditCost: 3,
+        preferByok: Boolean(useByokQuota),
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const batchPrompt = `คุณคือผู้ตรวจข้อสอบ ${level} พาร์ทการเขียนที่มีความแม่นยำและให้คำแนะนำภาษาไทยชัดเจน
@@ -622,12 +858,13 @@ ${JSON.stringify(items, null, 2)}`;
 
       const aiRes = await generateContentWithByokFallback({
         contents: batchPrompt,
-        useByokQuota: Boolean(useByokQuota),
-        byokKey: byokKey || null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "hydrogen",
-        serverDefaultModel: "gemini-3.1-pro-preview",
+        serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.HIGH,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: {
@@ -651,8 +888,17 @@ ${JSON.stringify(items, null, 2)}`;
         },
       });
 
-      res.json(safeParseGeminiJson(aiRes.text || "{}"));
+      const parsed = safeParseGeminiJson<Record<string, any>>(aiRes.text || "{}", {});
+      const settled = await reservation.commitSuccess();
+      res.json({
+        ...parsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("Gemini API Error in Batch Writing:", e);
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({ error: e.message, byokInvalidKey: true });
@@ -667,78 +913,85 @@ ${JSON.stringify(items, null, 2)}`;
     }
   });
 
-  app.post("/api/generate-learning-plan", requireFirebaseAuth, express.json(), async (_req, res) => {
-    // Disabled legacy AI endpoint: Study Plan now generates 100% offline at 0 cost
-    return res.status(410).json({
-      error: "ระบบวางแผนการเรียนทำงานออฟไลน์ฟรีบนอุปกรณ์แล้ว ไม่ต้องเรียกใช้เซิร์ฟเวอร์ AI",
-    });
+  // ── Server-Authoritative Billing, Owner Simulator, Admin & Slip Verification APIs ──
+  app.get("/api/billing/me", requireFirebaseAuth, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser;
+      const deviceCtx = extractDeviceTrialContextFromRequest(req);
+      if (deviceCtx.setCookieHeader) {
+        res.setHeader("Set-Cookie", deviceCtx.setCookieHeader);
+      }
+      const result = await getOrInitializeUserSubscription(db, authUser, deviceCtx.claims);
+      return res.json(result);
+    } catch (e: any) {
+      console.error("[API /api/billing/me] Error:", e?.message || e);
+      return res.status(500).json({ error: "ไม่สามารถโหลดข้อมูลแพ็กเกจและเครดิตได้ในขณะนี้" });
+    }
   });
 
-  app.post("/api/verify-slip", requireFirebaseAuth, express.json({ limit: "50mb" }), async (req, res) => {
+  app.get("/api/billing/byok-usage", requireFirebaseAuth, async (req, res) => {
     try {
-      const { imageUrl, expectedAmount } = req.body;
-      if (!imageUrl || !expectedAmount) {
-        return res.status(400).json({ error: "Missing imageUrl or expectedAmount" });
+      const authUser = (req as any).authUser;
+      const usage = await getServerByokDailyUsage(db, authUser.uid);
+      return res.json({ usage });
+    } catch (e: any) {
+      console.error("[API /api/billing/byok-usage] Error:", e?.message || e);
+      return res.status(500).json({ error: "ไม่สามารถโหลดข้อมูลโควตา BYOK ได้ในขณะนี้" });
+    }
+  });
+
+  app.post("/api/billing/owner-simulate", requireFirebaseAuth, authCheckLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser;
+      const result = await applyOwnerSimulation(db, authUser, req.body || {});
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
       }
+      return res.json({ ok: true, subscription: result.subscription });
+    } catch (e: any) {
+      console.error("[API /api/billing/owner-simulate] Error:", e?.message || e);
+      return res.status(500).json({ error: "ไม่สามารถจำลองแพ็กเกจได้ในขณะนี้" });
+    }
+  });
 
-      // Strictly use Owner's paid server API key (BYOK is only for AI Voice/Video Calls)
-      const client = getServerGeminiClient();
+  app.post("/api/admin/verify-access", requireFirebaseAuth, authCheckLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser;
+      const outcome = verifyAdminDashboardAccess(authUser);
+      return res.status(outcome.granted ? 200 : 403).json(outcome);
+    } catch (e: any) {
+      console.error("[API /api/admin/verify-access] Error:", e?.message || e);
+      return res.status(500).json({ granted: false, message: "ไม่สามารถตรวจสอบสิทธิ์ผู้ดูแลระบบได้" });
+    }
+  });
 
-      // Extract base64 data from Data URI
-      const base64Data = imageUrl.includes(',') ? imageUrl.split(',')[1] : imageUrl;
-      
-      const now = new Date();
-      const threeHoursAgo = new Date(now.getTime() - 3 * 60 * 60 * 1000);
-      const currentDateTimeTh = now.toLocaleString("th-TH", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "medium" });
-      const threeHoursAgoTh = threeHoursAgo.toLocaleString("th-TH", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "medium" });
-
-      const prompt = `You are an expert fraud detection AI. You are given an image that a user uploaded as a bank transfer slip (สลิปโอนเงิน).
-The expected transfer amount is ${expectedAmount} THB.
-The current time of upload is: ${currentDateTimeTh} (Timezone: Asia/Bangkok).
-The time 3 hours ago was: ${threeHoursAgoTh} (Timezone: Asia/Bangkok).
-
-Please verify the following STRICTLY. If ANY rule fails, the slip is invalid:
-1. Authenticity: Is the image a legitimate Thai bank transfer slip?
-2. Amount: Does the slip clearly show a transfer amount exactly equal to ${expectedAmount} THB?
-3. Status: Does the slip show a "successful" status (e.g. โอนเงินสำเร็จ, รายการสำเร็จ, Successful)?
-4. Receiver Name: Is the receiver's name "นาย อิทธิพัทธ์ ธีรโรจน์วิทย์" or "อิทธิพัทธ์ ธีรโรจน์วิทย์" (or similar spelling in English if applicable)?
-5. Payment Method: Is the payment sent via PromptPay (พร้อมเพย์) or to a phone number/national ID?
-6. Receiver Account: Does the receiver's PromptPay number or account number end with "8459"?
-7. Date & Time: Extract the date and time of the transfer from the slip.
-   - The transfer time MUST NOT be in the future compared to ${currentDateTimeTh} (it can be exactly the same time, but not later).
-   - The transfer time MUST NOT be older than ${threeHoursAgoTh} (must be within the last 3 hours).
-
-If ALL conditions 1-7 are met perfectly, respond with a JSON object: {"isValid": true, "reason": "ตรวจสอบสลิปถูกต้องเรียบร้อย"}
-If ANY condition fails, respond with a JSON object: {"isValid": false, "reason": "ระบุเหตุผลที่ชัดเจนเป็นภาษาไทยว่าทำไมถึงไม่ผ่านการตรวจสอบ เช่น ชื่อผู้รับไม่ใช่ อิทธิพัทธ์ ธีรโรจน์วิทย์, เวลาโอนในสลิปอยู่ในอนาคต, สลิปเก่าเกิน 3 ชั่วโมง, จำนวนเงินไม่ตรง, หรือไม่ใช่เบอร์พร้อมเพย์ที่ลงท้ายด้วย 8459"}
-
-Return ONLY the raw JSON object. Do not use Markdown formatting.`;
-
-      const response = await client.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: [
-          prompt,
-          {
-            inlineData: {
-              data: base64Data,
-              mimeType: "image/jpeg"
-            }
-          }
-        ]
-      });
-
-      const responseText = response.text || "{}";
-      const cleanJson = responseText.replace(/\`\`\`json|\`\`\`/g, '').trim();
-      let result;
-      try {
-        result = JSON.parse(cleanJson);
-      } catch (parseErr) {
-        result = { isValid: false, reason: "ไม่สามารถอ่านข้อมูลจากภาพได้ชัดเจน โปรดถ่ายภาพให้ชัดขึ้น" };
+  app.get("/api/admin/dashboard", requireFirebaseAuth, authCheckLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser;
+      const snapshot = await getAdminDashboardSnapshot(db, authUser);
+      if (!snapshot.ok) {
+        return res.status(snapshot.status).json({ error: snapshot.error });
       }
-      
-      res.json(result);
+      return res.json({ users: snapshot.users, slips: snapshot.slips });
+    } catch (e: any) {
+      console.error("[API /api/admin/dashboard] Error:", e?.message || e);
+      return res.status(500).json({ error: "ไม่สามารถดึงข้อมูลระบบหลังบ้านได้ในขณะนี้" });
+    }
+  });
+
+  app.post("/api/verify-slip", requireFirebaseAuth, authCheckLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser;
+      const outcome = await verifyAndApplySlipPayment(db, authUser, req.body || {}, getServerGeminiClient);
+      return res.status(outcome.status).json(outcome);
     } catch (e: any) {
       console.error("Verify Slip API Error:", e);
-      res.status(500).json({ error: e.message || "Slip verification failed" });
+      return res.status(500).json({
+        success: false,
+        isValid: false,
+        message: "⛔ เกิดข้อผิดพลาดในการตรวจสอบสลิป กรุณาลองใหม่อีกครั้ง",
+        error: e?.message || "Slip verification failed",
+      });
     }
   });
 
@@ -795,80 +1048,72 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
     return Buffer.concat(buffers);
   }
 
-  app.post("/api/synthesize", async (req, res) => {
+  app.post("/api/synthesize", requireFirebaseAuth, ttsRateLimiter, async (req, res) => {
     try {
-      const { text, lang, voice: customVoice, rate: customRate } = req.body;
-      if (!text) {
+      const { text, lang, voice: customVoice, rate: customRate } = req.body || {};
+      if (typeof text !== "string" || !text.trim()) {
         return res.status(400).json({ error: "Missing text" });
+      }
+      const cleanText = text.trim();
+      if (cleanText.length > MAX_TTS_TEXT_LENGTH) {
+        return res.status(400).json({
+          error: `ข้อความสำหรับสังเคราะห์เสียงยาวเกินกำหนด (สูงสุด ${MAX_TTS_TEXT_LENGTH} ตัวอักษร)`,
+        });
       }
 
       // Default English voice to cool, clear male voice: en-US-ChristopherNeural
-      let voice = 'en-US-ChristopherNeural';
-      let edgeLang = 'en-US';
+      let defaultVoice = 'en-US-ChristopherNeural';
       let googleLang = 'en';
 
       if (lang === 'CN' || lang === 'ZH' || lang === 'Chinese') {
-          voice = 'zh-CN-XiaoxiaoNeural';
-          edgeLang = 'zh-CN';
+          defaultVoice = 'zh-CN-XiaoxiaoNeural';
           googleLang = 'zh-CN';
       } else if (lang === 'TH' || lang === 'Thai') {
-          voice = 'th-TH-NiwatNeural';
-          edgeLang = 'th-TH';
+          defaultVoice = 'th-TH-NiwatNeural';
           googleLang = 'th';
       } else if (lang === 'JP' || lang === 'JA' || lang === 'Japanese') {
-          voice = 'ja-JP-NanamiNeural';
-          edgeLang = 'ja-JP';
+          defaultVoice = 'ja-JP-NanamiNeural';
           googleLang = 'ja';
       } else if (lang === 'KR' || lang === 'KO' || lang === 'Korean') {
-          voice = 'ko-KR-SunHiNeural';
-          edgeLang = 'ko-KR';
+          defaultVoice = 'ko-KR-SunHiNeural';
           googleLang = 'ko';
       } else if (lang === 'French') {
-          voice = 'fr-FR-DeniseNeural';
-          edgeLang = 'fr-FR';
+          defaultVoice = 'fr-FR-DeniseNeural';
           googleLang = 'fr';
       } else if (lang === 'Spanish') {
-          voice = 'es-ES-ElviraNeural';
-          edgeLang = 'es-ES';
+          defaultVoice = 'es-ES-ElviraNeural';
           googleLang = 'es';
       } else if (lang === 'German') {
-          voice = 'de-DE-KatjaNeural';
-          edgeLang = 'de-DE';
+          defaultVoice = 'de-DE-KatjaNeural';
           googleLang = 'de';
       } else if (lang === 'Italian') {
-          voice = 'it-IT-ElsaNeural';
-          edgeLang = 'it-IT';
+          defaultVoice = 'it-IT-ElsaNeural';
           googleLang = 'it';
       } else if (lang === 'Russian') {
-          voice = 'ru-RU-SvetlanaNeural';
-          edgeLang = 'ru-RU';
+          defaultVoice = 'ru-RU-SvetlanaNeural';
           googleLang = 'ru';
       } else if (lang === 'Arabic') {
-          voice = 'ar-SA-ZariyahNeural';
-          edgeLang = 'ar-SA';
+          defaultVoice = 'ar-SA-ZariyahNeural';
           googleLang = 'ar';
       } else if (lang === 'Hindi') {
-          voice = 'hi-IN-SwaraNeural';
-          edgeLang = 'hi-IN';
+          defaultVoice = 'hi-IN-SwaraNeural';
           googleLang = 'hi';
       } else if (lang === 'Portuguese') {
-          voice = 'pt-BR-FranciscaNeural';
-          edgeLang = 'pt-BR';
+          defaultVoice = 'pt-BR-FranciscaNeural';
           googleLang = 'pt';
       } else if (lang === 'Vietnamese') {
-          voice = 'vi-VN-HoaiMyNeural';
-          edgeLang = 'vi-VN';
+          defaultVoice = 'vi-VN-HoaiMyNeural';
           googleLang = 'vi';
       }
 
-      // If a custom valid voice is requested, use it
-      if (customVoice) {
-        voice = customVoice;
-      }
+      // Strictly allowlist voice & sanitize rate to block SSML injection
+      const voice = sanitizeEdgeVoice(customVoice, defaultVoice);
+      const edgeRate = sanitizeEdgeRate(customRate);
 
-      const cacheKey = `${voice}:${text}:${customRate || ""}`;
-      if (ttsCache.has(cacheKey)) {
-        return res.json({ audio: ttsCache.get(cacheKey) });
+      const cacheKey = `${voice}:${cleanText}:${edgeRate}`;
+      const cachedAudio = ttsCache.get(cacheKey);
+      if (cachedAudio) {
+        return res.json({ audio: cachedAudio });
       }
 
       let audioData: string | null = null;
@@ -876,8 +1121,7 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
 
       // 1. Synthesize with Microsoft Edge TTS v2 engine (Niwat for Thai male AI voice, Christopher for English male, etc.)
       try {
-        const edgeRate = customRate || "+0%";
-        const buf = await synthesizeEdgeTTS(text, voice, edgeRate);
+        const buf = await synthesizeEdgeTTS(cleanText, voice, edgeRate);
         if (buf && buf.length > 0) {
           audioData = buf.toString('base64');
           isEdgeVoice = true;
@@ -885,7 +1129,7 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
       } catch (edgeErr: any) {
         console.warn(`[TTS] EdgeTTS attempt 1 failed (${edgeErr?.message || edgeErr}), retrying...`);
         try {
-          const buf = await synthesizeEdgeTTS(text, voice, customRate || "+0%");
+          const buf = await synthesizeEdgeTTS(cleanText, voice, edgeRate);
           if (buf && buf.length > 0) {
             audioData = buf.toString('base64');
             isEdgeVoice = true;
@@ -898,7 +1142,7 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
       // 2. Seamless fallback to Google TTS engine
       if (!audioData) {
         try {
-          const googleBuf = await synthesizeWithGoogleTTS(text, googleLang);
+          const googleBuf = await synthesizeWithGoogleTTS(cleanText, googleLang);
           if (googleBuf && googleBuf.length > 0) {
             audioData = googleBuf.toString('base64');
           }
@@ -911,10 +1155,6 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
         // Only cache if generated by the authentic Edge voice (so temporary fallback audio is not permanently stored)
         if (isEdgeVoice) {
           ttsCache.set(cacheKey, audioData);
-          if (ttsCache.size > 500) {
-              const firstKey = ttsCache.keys().next().value;
-              if (firstKey) ttsCache.delete(firstKey);
-          }
         }
         return res.json({ audio: audioData });
       } else {
@@ -931,7 +1171,8 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
   // - BYOK calls: strictly use customer BYOK key on Flash-Lite bucket (1,000 RPD)
   // - Credit calls: only use server key when paidWithCredits / paidCallWithCredits is true
   // =========================================================================
-  app.post("/api/roleplay-report", requireFirebaseAuth, async (req, res) => {
+  app.post("/api/roleplay-report", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const {
         mission,
@@ -1060,6 +1301,18 @@ Return ONLY the raw JSON object. Do not use Markdown formatting.`;
         );
       }
 
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "roleplay_report",
+        creditCost: 1,
+        preferByok: shouldUseByok,
+        byokKey: cleanByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: isCreditPaid,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
       const dialogueText = safeTranscript
         .slice(-40)
         .map((t) => `${t.role === "user" ? "Learner" : mission.aiRoleName || "AI"}: ${t.text}`)
@@ -1149,12 +1402,12 @@ Return strict JSON matching the schema.`;
 
       const aiRes = await generateContentWithByokFallback({
         contents: analysisPrompt,
-        useByokQuota: shouldUseByok,
-        strictByokOnly: shouldUseByok,
-        byokKey: shouldUseByok ? cleanByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: canUseServerKey ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: reportSchema,
@@ -1181,6 +1434,7 @@ Return strict JSON matching the schema.`;
       else if (objCount >= 2 && overallScore >= 60) stars = 2;
       else if (objCount >= 1 || overallScore >= 45) stars = 1;
 
+      const settled = await reservation.commitSuccess();
       return res.json({
         missionId: mission.id,
         missionTitle: mission.titleTh || mission.titleEn || "Roleplay Mission",
@@ -1205,8 +1459,13 @@ Return strict JSON matching the schema.`;
           : [],
         keyVocab: Array.isArray(aiResult?.keyVocab) ? aiResult.keyVocab.slice(0, 5) : [],
         usedAiAnalysis: true,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
       });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[Roleplay Report API Error]:", e?.message || e);
       const isByok429 = Boolean(
         req.body?.useByokQuota &&
@@ -1263,7 +1522,523 @@ Return strict JSON matching the schema.`;
     }
   });
 
-  app.post("/api/roleplay-custom-mission", requireFirebaseAuth, async (req, res) => {
+  // =========================================================================
+  // AI DUO STUDIO POST-CALL VOCABULARY & KEY PHRASES SUMMARY API
+  // =========================================================================
+  app.post("/api/duo-summary", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
+    try {
+      const {
+        scenario,
+        lang = "EN",
+        transcript = [],
+        durationSeconds = 0,
+        useByokQuota = false,
+        byokKey,
+        paidWithCredits = false,
+      } = req.body || {};
+
+      const targetLang: "EN" | "CN" = lang === "CN" ? "CN" : "EN";
+      const safeTranscript: Array<{ speakerName: string; text: string }> = Array.isArray(transcript)
+        ? transcript
+            .filter((t: any) => t && typeof t.text === "string" && t.text.trim().length > 0)
+            .slice(-50)
+            .map((t: any) => ({
+              speakerName: String(t.speakerName || t.speaker || "Speaker").slice(0, 40),
+              text: t.text.trim().slice(0, 500),
+            }))
+        : [];
+
+      if (safeTranscript.length < 2) {
+        return res.status(400).json({ error: "บทสนทนายังสั้นเกินไป (ต้องมีอย่างน้อย 2 รอบขึ้นไป)" });
+      }
+
+      const cleanByok = typeof byokKey === "string" && byokKey.trim().length > 15 ? byokKey.trim() : null;
+      const isCreditPaid = Boolean(paidWithCredits);
+      const shouldUseByok = Boolean(useByokQuota && !isCreditPaid && cleanByok);
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "roleplay_report",
+        creditCost: 1,
+        preferByok: shouldUseByok,
+        byokKey: cleanByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: isCreditPaid,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
+      const dialogueText = safeTranscript.map((t) => `${t.speakerName}: ${t.text}`).join("\n");
+      const summarySchema = {
+        type: Type.OBJECT,
+        properties: {
+          summaryTh: {
+            type: Type.STRING,
+            description: "Warm, clear 2-3 sentence Thai recap of what the speakers discussed and one practical listening/speaking takeaway.",
+          },
+          keyVocab: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                word: { type: Type.STRING },
+                reading: { type: Type.STRING, description: "Pinyin with tone marks for Chinese, or IPA/phonetic guide for English" },
+                meaningTh: { type: Type.STRING },
+                contextSentence: { type: Type.STRING, description: "Exact or closely adapted short sentence from the dialogue" },
+              },
+              required: ["word", "meaningTh"],
+            },
+          },
+          naturalPhrases: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                phrase: { type: Type.STRING },
+                reading: { type: Type.STRING },
+                meaningTh: { type: Type.STRING },
+                usageNoteTh: { type: Type.STRING, description: "Short Thai tip on when native speakers use this phrase" },
+              },
+              required: ["phrase", "meaningTh"],
+            },
+          },
+        },
+        required: ["summaryTh", "keyVocab", "naturalPhrases"],
+      };
+
+      const prompt = `You are a practical ${targetLang === "CN" ? "Mandarin Chinese" : "English"} language coach for Thai learners.
+Analyze the following live conversation between two AI speakers (and possibly the learner) on the topic: "${String(scenario?.topic || "Natural dialogue").slice(0, 200)}".
+
+TRANSCRIPT:
+${dialogueText}
+
+INSTRUCTIONS:
+1. Write summaryTh in friendly Thai (2-3 sentences).
+2. Extract 5 to 8 useful vocabulary words or idioms that ACTUALLY appeared in the transcript ("keyVocab") with ${targetLang === "CN" ? "Simplified Chinese word, Pinyin with tones in reading, natural Thai meaning, and contextSentence" : "English word/idiom, short phonetic guide in reading, natural Thai meaning, and contextSentence"}.
+3. Extract 3 natural spoken expressions ("naturalPhrases") worth stealing for real-life conversations, with Thai meaning and concise usageNoteTh.
+Return strict JSON matching the schema.`;
+
+      const aiRes = await generateContentWithByokFallback({
+        contents: prompt,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
+        byokProfile: "flash_lite",
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: summarySchema,
+        },
+      });
+
+      const parsed = safeParseGeminiJson(aiRes.text || "{}");
+      const settled = await reservation.commitSuccess();
+
+      return res.json({
+        durationSeconds: Number(durationSeconds) || 0,
+        turnCount: safeTranscript.length,
+        summaryTh:
+          typeof parsed?.summaryTh === "string" && parsed.summaryTh.trim()
+            ? parsed.summaryTh.trim()
+            : "สรุปคำศัพท์และประโยคเด็ดจากวงสนทนาเรียบร้อยแล้วครับ ลองกดบันทึกคำที่ชอบเข้าคลังคำศัพท์ได้เลย!",
+        keyVocab: Array.isArray(parsed?.keyVocab) ? parsed.keyVocab.slice(0, 8) : [],
+        naturalPhrases: Array.isArray(parsed?.naturalPhrases) ? parsed.naturalPhrases.slice(0, 4) : [],
+        usedAiAnalysis: true,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
+    } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
+      console.error("[Duo Summary API Error]:", e?.message || e);
+      const isByok429 = Boolean(
+        req.body?.useByokQuota &&
+          !req.body?.paidWithCredits &&
+          (e instanceof ByokQuotaExhaustedError || isQuotaOrRateLimitError(e))
+      );
+      const isByokBadKey = Boolean(e instanceof ByokInvalidKeyError);
+      return res.status(isByok429 ? 429 : isByokBadKey ? 401 : 500).json({
+        error: isByokBadKey
+          ? "API Key ส่วนตัว (BYOK) ไม่ถูกต้องหรือหมดอายุ"
+          : isByok429
+          ? "โควตา BYOK เต็มชั่วคราว สามารถใช้ 1 เครดิตแทนได้ครับ"
+          : "ไม่สามารถสรุปคำศัพท์ด้วย AI ได้ในขณะนี้ (ยังไม่ได้หักเครดิตหรือสิทธิ์ครับ)",
+        byokQuotaExhausted: isByok429,
+        byokInvalidKey: isByokBadKey,
+        usedAiAnalysis: false,
+      });
+    }
+  });
+
+  // =========================================================================
+  // AI CLASSROOM STUDIO POST-CLASS STUDY SHEET SUMMARY API
+  // =========================================================================
+  const parseClassroomSummaryJson = (rawText: string): Record<string, any> | null => {
+    if (!rawText || typeof rawText !== "string") return null;
+    try {
+      const parsed = safeParseGeminiJson(rawText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to targeted JSON repair (common with math/LaTeX backslashes or trailing commas)
+    }
+
+    try {
+      const stripped = rawText
+        .replace(/^\uFEFF/, "")
+        .replace(/```json\s*/gi, "")
+        .replace(/```/g, "")
+        .trim();
+      const firstObj = stripped.indexOf("{");
+      const lastObj = stripped.lastIndexOf("}");
+      if (firstObj === -1 || lastObj <= firstObj) return null;
+
+      let candidate = stripped.slice(firstObj, lastObj + 1);
+      // Escape stray single backslashes that are not valid JSON escape sequences (e.g., LaTeX \frac, \alpha, \theta)
+      candidate = candidate.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
+      // Remove trailing commas before closing object/array braces
+      candidate = candidate.replace(/,\s*([}\]])/g, "$1");
+      // Replace unescaped control characters inside strings with spaces
+      candidate = candidate.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ");
+
+      const repaired = JSON.parse(candidate);
+      if (repaired && typeof repaired === "object" && !Array.isArray(repaired)) {
+        return repaired;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const hasUsableClassroomSummary = (obj: Record<string, any> | null): boolean => {
+    if (!obj) return false;
+    const hasSummary = typeof obj.summaryTh === "string" && obj.summaryTh.trim().length > 0;
+    const hasNotes = Array.isArray(obj.shortNotes) && obj.shortNotes.length > 0;
+    const hasKeywords = Array.isArray(obj.keywords) && obj.keywords.length > 0;
+    const hasQuestions = Array.isArray(obj.reviewQuestions) && obj.reviewQuestions.length > 0;
+    return hasSummary || hasNotes || hasKeywords || hasQuestions;
+  };
+
+  app.post("/api/classroom-summary", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
+    try {
+      const {
+        subjectTitle = "บทเรียน",
+        teachLang = "TH",
+        transcript = [],
+        memory = {},
+        durationSeconds = 0,
+        useByokQuota = false,
+        byokKey,
+        paidWithCredits = false,
+      } = req.body || {};
+
+      const safeTranscript: Array<{ speakerName: string; text: string }> = Array.isArray(transcript)
+        ? transcript
+            .filter((t: any) => t && typeof t.text === "string" && t.text.trim().length > 0)
+            .slice(-60)
+            .map((t: any) => ({
+              speakerName: String(t.speakerName || t.speakerId || "Teacher").slice(0, 50),
+              text: t.text.trim().slice(0, 600),
+            }))
+        : [];
+
+      if (safeTranscript.length < 1) {
+        return res.status(400).json({ error: "ยังไม่มีเนื้อหาการสอนในคาบนี้สำหรับสร้างชีทสรุปครับ" });
+      }
+
+      const cleanByok = typeof byokKey === "string" && byokKey.trim().length > 15 ? byokKey.trim() : null;
+      const isCreditPaid = Boolean(paidWithCredits);
+      const shouldUseByok = Boolean(useByokQuota && !isCreditPaid && cleanByok);
+
+      try {
+        reservation = await reserveAiExecution(db, (req as any).authUser, {
+          feature: "roleplay_report",
+          creditCost: 1,
+          preferByok: shouldUseByok,
+          byokKey: cleanByok,
+          requireExplicitCreditConsent: true,
+          explicitCreditConsent: isCreditPaid,
+        });
+      } catch (reserveErr: any) {
+        console.error("[Classroom Summary Reservation Error]:", reserveErr?.message || reserveErr);
+        const rMsg = String(reserveErr?.message || reserveErr || "");
+        const isDbPermissionOrUnavailable =
+          reserveErr?.code === 7 ||
+          rMsg.includes("PERMISSION_DENIED") ||
+          rMsg.includes("UNAVAILABLE") ||
+          rMsg.includes("DEADLINE_EXCEEDED");
+        return res.status(503).json({
+          error: isDbPermissionOrUnavailable
+            ? "ระบบฐานข้อมูลเครดิตไม่พร้อมใช้งานชั่วคราว (ยังไม่ได้หักเครดิตครับ) คุณสามารถเชื่อมต่อคีย์ BYOK ฟรีเพื่อสร้างชีทสรุปได้ทันที"
+            : "ไม่สามารถตรวจสอบสิทธิ์หรือเครดิตได้ในขณะนี้ (ยังไม่ได้หักเครดิตครับ) กรุณาลองใหม่อีกครั้ง",
+          usedAiAnalysis: false,
+        });
+      }
+
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
+      const lectureText = safeTranscript.map((t) => `${t.speakerName}: ${t.text}`).join("\n");
+      const summarySchema = {
+        type: Type.OBJECT,
+        properties: {
+          summaryTh: {
+            type: Type.STRING,
+            description: "Clear 2-4 sentence overview of what was taught in this class, written in natural Thai.",
+          },
+          shortNotes: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "5 to 8 concise, exam-ready bullet-point takeaways in Thai (keep technical terms/formulas accurate).",
+          },
+          keywords: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                term: { type: Type.STRING },
+                explanationTh: { type: Type.STRING },
+              },
+              required: ["term", "explanationTh"],
+            },
+            description: "5 to 8 most important concepts, formulas, or vocabulary terms from the lecture.",
+          },
+          reviewQuestions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                answer: { type: Type.STRING },
+              },
+              required: ["question", "answer"],
+            },
+            description: "Exactly 3 practical self-test review questions with clear model answers in Thai.",
+          },
+          nextStudyAdvice: {
+            type: Type.STRING,
+            description: "1 concise sentence in Thai advising what the student should review or practice next.",
+          },
+        },
+        required: ["summaryTh", "shortNotes", "keywords", "reviewQuestions"],
+      };
+
+      const prompt = `You are an expert academic study-sheet editor for Thai students.
+Create a crisp, high-value Post-Class Study Sheet from this live AI Classroom lecture.
+Subject: "${String(subjectTitle).slice(0, 140)}" (Teaching language: ${String(teachLang).slice(0, 10)})
+Covered Topics Memory: ${Array.isArray(memory?.coveredTopics) ? memory.coveredTopics.slice(0, 12).join(" | ") : "N/A"}
+
+LECTURE TRANSCRIPT:
+${lectureText}
+
+INSTRUCTIONS:
+1. Write "summaryTh" in clear, friendly Thai (2-4 sentences).
+2. Write "shortNotes" as an array of 5-8 concise, actionable bullet strings in Thai (preserve original English/Chinese/scientific terms & formulas accurately; avoid raw unescaped LaTeX backslashes).
+3. Write "keywords" as an array of 5-8 objects with { "term": "...", "explanationTh": "..." }.
+4. Write "reviewQuestions" as an array of 3 objects with { "question": "...", "answer": "..." } so the student can test themselves immediately after class.
+5. Write "nextStudyAdvice" as 1 concise sentence in Thai recommending the next topic to review.
+Return ONLY valid JSON with keys: summaryTh, shortNotes, keywords, reviewQuestions, nextStudyAdvice.`;
+
+      // Strict cost isolation: BYOK mode ONLY uses customer's BYOK key; Credit mode uses server GEMINI_API_KEY.
+      // Explicitly target v1beta first (because @google/genai 3.x defaults to v1, which rejects preview/latest models
+      // or strict responseSchema on some accounts), with automatic schema-less JSON and v1 fallbacks.
+      const isByokMode = reservation.mode === "byok";
+      const makeSummaryClient = (apiVersion: "v1beta" | "v1"): GoogleGenAI => {
+        if (isByokMode) {
+          if (!reservation?.cleanByokKey) {
+            throw new ByokInvalidKeyError();
+          }
+          return new GoogleGenAI({
+            apiKey: reservation.cleanByokKey,
+            httpOptions: { apiVersion },
+          });
+        }
+        const serverKey =
+          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 10
+            ? process.env.GEMINI_API_KEY.trim()
+            : null;
+        if (!serverKey) {
+          throw new Error("SERVER_GEMINI_KEY_MISSING");
+        }
+        return new GoogleGenAI({
+          apiKey: serverKey,
+          httpOptions: {
+            apiVersion,
+            headers: {
+              "User-Agent": "aistudio-build",
+            },
+          },
+        });
+      };
+
+      const modelChain = isByokMode
+        ? [
+            "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+          ]
+        : [
+            "gemini-4-hydrogen",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-flash-latest",
+          ];
+
+      const attemptConfigs: Array<{ apiVersion: "v1beta" | "v1"; models: string[]; useSchema: boolean }> = [
+        { apiVersion: "v1beta", models: modelChain, useSchema: true },
+        { apiVersion: "v1beta", models: modelChain, useSchema: false },
+        { apiVersion: "v1", models: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-4-hydrogen"], useSchema: false },
+      ];
+
+      let parsed: Record<string, any> | null = null;
+      let lastAiError: any = null;
+      let sawQuotaError = false;
+
+      outerLoop: for (const stage of attemptConfigs) {
+        const client = makeSummaryClient(stage.apiVersion);
+        for (const model of stage.models) {
+          const cfg: Record<string, any> = stage.useSchema
+            ? {
+                responseMimeType: "application/json",
+                responseSchema: summarySchema,
+              }
+            : {
+                responseMimeType: "application/json",
+              };
+
+          if (model === "gemini-4-hydrogen" && stage.apiVersion === "v1beta") {
+            cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
+
+          try {
+            const response = await client.models.generateContent({
+              model,
+              contents: prompt,
+              config: cfg,
+            });
+            const candidateObj = parseClassroomSummaryJson(response.text || "");
+            if (hasUsableClassroomSummary(candidateObj)) {
+              parsed = candidateObj;
+              break outerLoop;
+            }
+            lastAiError = new Error(`Model ${model} (${stage.apiVersion}) returned empty or unparseable JSON`);
+            console.warn(`[Classroom Summary] ${lastAiError.message}, trying next fallback...`);
+          } catch (err: any) {
+            lastAiError = err;
+            if (isByokMode && isInvalidKeyError(err)) {
+              console.warn(`[Classroom Summary] Invalid BYOK key on ${model} (${stage.apiVersion}):`, err?.message || err);
+              throw new ByokInvalidKeyError();
+            }
+            if (isQuotaOrRateLimitError(err)) {
+              sawQuotaError = true;
+              console.warn(`[Classroom Summary] Model ${model} (${stage.apiVersion}) hit quota/429, trying next...`);
+              continue;
+            }
+            console.warn(
+              `[Classroom Summary] Model ${model} (${stage.apiVersion}, schema=${stage.useSchema}) failed: ${String(err?.message || err).slice(0, 220)}`
+            );
+          }
+        }
+      }
+
+      if (!parsed) {
+        if (isByokMode && sawQuotaError) {
+          throw new ByokQuotaExhaustedError();
+        }
+        throw lastAiError || new Error("ไม่สามารถสร้างชีทสรุปจากโมเดล AI ได้ชั่วคราว");
+      }
+
+      const normalizedNotes: string[] = Array.isArray(parsed.shortNotes)
+        ? parsed.shortNotes
+            .map((item: any) => (typeof item === "string" ? item.trim() : String(item || "").trim()))
+            .filter(Boolean)
+            .slice(0, 10)
+        : [];
+
+      const normalizedKeywords: Array<{ term: string; explanationTh: string }> = Array.isArray(parsed.keywords)
+        ? parsed.keywords
+            .map((k: any) => ({
+              term: typeof k?.term === "string" ? k.term.trim() : "",
+              explanationTh:
+                typeof k?.explanationTh === "string"
+                  ? k.explanationTh.trim()
+                  : typeof k?.explanation === "string"
+                  ? k.explanation.trim()
+                  : "",
+            }))
+            .filter((k) => k.term.length > 0 && k.explanationTh.length > 0)
+            .slice(0, 10)
+        : [];
+
+      const normalizedQuestions: Array<{ question: string; answer: string }> = Array.isArray(parsed.reviewQuestions)
+        ? parsed.reviewQuestions
+            .map((q: any) => ({
+              question: typeof q?.question === "string" ? q.question.trim() : "",
+              answer: typeof q?.answer === "string" ? q.answer.trim() : "",
+            }))
+            .filter((q) => q.question.length > 0 && q.answer.length > 0)
+            .slice(0, 5)
+        : [];
+
+      const settled = await reservation.commitSuccess();
+
+      return res.json({
+        durationSeconds: Number(durationSeconds) || 0,
+        turnCount: safeTranscript.length,
+        summaryTh:
+          typeof parsed.summaryTh === "string" && parsed.summaryTh.trim()
+            ? parsed.summaryTh.trim()
+            : "สรุปบทเรียนหลังจบคาบเรียบร้อยแล้วครับ ลองทบทวนคีย์เวิร์ดและคำถามเช็กความเข้าใจด้านล่างได้เลย!",
+        shortNotes: normalizedNotes,
+        keywords: normalizedKeywords,
+        reviewQuestions: normalizedQuestions,
+        nextStudyAdvice:
+          typeof parsed.nextStudyAdvice === "string" && parsed.nextStudyAdvice.trim()
+            ? parsed.nextStudyAdvice.trim()
+            : undefined,
+        usedAiAnalysis: true,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
+    } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
+      console.error("[Classroom Summary API Error]:", e?.message || e);
+      const isServerKeyMissing = e?.message === "SERVER_GEMINI_KEY_MISSING";
+      const isByok429 = Boolean(
+        req.body?.useByokQuota &&
+          !req.body?.paidWithCredits &&
+          (e instanceof ByokQuotaExhaustedError || isQuotaOrRateLimitError(e))
+      );
+      const isByokBadKey = Boolean(e instanceof ByokInvalidKeyError);
+      return res.status(isByok429 ? 429 : isByokBadKey ? 401 : isServerKeyMissing ? 503 : 500).json({
+        error: isByokBadKey
+          ? "API Key ส่วนตัว (BYOK) ไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบคีย์หรือใช้ 1 เครดิตแทนครับ"
+          : isByok429
+          ? "โควตา BYOK เต็มชั่วคราว สามารถใช้ 1 เครดิตแทนได้ครับ"
+          : isServerKeyMissing
+          ? "ระบบ AI ของเซิร์ฟเวอร์ยังไม่พร้อมใช้งานชั่วคราว (ยังไม่ได้หักเครดิตครับ) กรุณาเชื่อมต่อคีย์ BYOK ฟรีเพื่อสร้างชีทสรุปแทนได้ทันที"
+          : "ไม่สามารถสร้างชีทสรุปด้วย AI ได้ในขณะนี้ (ยังไม่ได้หักเครดิตหรือสิทธิ์ครับ)",
+        byokQuotaExhausted: isByok429,
+        byokInvalidKey: isByokBadKey,
+        usedAiAnalysis: false,
+      });
+    }
+  });
+
+  app.post("/api/roleplay-custom-mission", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const {
         prompt,
@@ -1279,14 +2054,23 @@ Return strict JSON matching the schema.`;
 
       const safeDiff = ["easy", "medium", "hard"].includes(difficulty) ? difficulty : "medium";
       const cleanByok = typeof byokKey === "string" && byokKey.trim().length > 15 ? byokKey.trim() : null;
-      const shouldUseByok = Boolean(useByokQuota && cleanByok);
+      const shouldUseByok = Boolean(useByokQuota && !paidWithCredits && cleanByok);
 
-      // STRICT 0-COST GUARD: Never touch owner's server API key unless user paid credits!
-      if (!shouldUseByok && !paidWithCredits) {
-        return res.status(402).json({
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "roleplay_custom",
+        creditCost: 1,
+        preferByok: shouldUseByok,
+        byokKey: cleanByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: Boolean(paidWithCredits),
+        missingConsentStatus: 402,
+        missingConsentPayload: {
           creditRequired: true,
           error: "กรุณาเชื่อมคีย์ฟรี BYOK (ฟรี 30 ด่าน/วัน) หรือยืนยันใช้ 1 เครดิตเพื่อสร้างด่านจำลองสถานการณ์เองครับ",
-        });
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const customSchema = {
@@ -1360,12 +2144,12 @@ Return strict JSON matching the schema.`;
 
       const aiRes = await generateContentWithByokFallback({
         contents: genPrompt,
-        useByokQuota: shouldUseByok,
-        strictByokOnly: shouldUseByok,
-        byokKey: shouldUseByok ? cleanByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: paidWithCredits ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: customSchema,
@@ -1405,8 +2189,18 @@ Return strict JSON matching the schema.`;
         isCustom: true,
       };
 
-      return res.json({ mission: customMission, usedByok: aiRes.usedByok, modelUsed: aiRes.modelUsed });
+      const settled = await reservation.commitSuccess();
+      return res.json({
+        mission: customMission,
+        usedByok: aiRes.usedByok,
+        modelUsed: aiRes.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[Custom Roleplay API Error]:", e?.message || e);
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({ byokInvalidKey: true, error: e.message });
@@ -1424,12 +2218,13 @@ Return strict JSON matching the schema.`;
   });
 
   // =========================================================================
-  // GRADED READING STUDIO — CUSTOM ARTICLE ANALYSIS API (BYOK / 2 CREDITS)
+  // SENTENCE SHADOWING AI ANALYSIS API (BYOK / 1 CREDIT)
   // =========================================================================
-  app.post("/api/shadowing/analyze", requireFirebaseAuth, express.json({ limit: "8mb" }), async (req, res) => {
+  app.post("/api/shadowing/analyze", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
     const reqPaidWithCredits = Boolean(req.body?.paidWithCredits);
     const reqByok = typeof req.body?.byokKey === "string" && req.body.byokKey.trim().length > 15 ? req.body.byokKey.trim() : null;
     const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok);
+    let reservation: ReserveAiResult | null = null;
     try {
       const { audioBase64, mimeType, sentence, lang = "EN" } = req.body || {};
 
@@ -1443,13 +2238,21 @@ Return strict JSON matching the schema.`;
         return res.status(400).json({ error: "ไฟล์เสียงยาวเกินไป กรุณาพูดให้กระชับภายใน 20 วินาที" });
       }
 
-      const shouldUseByok = wasByokRequest;
-      const canUseServerKey = reqPaidWithCredits;
-      if (!shouldUseByok && !canUseServerKey) {
-        return res.status(400).json({
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "shadowing_analyze",
+        creditCost: 1,
+        preferByok: wasByokRequest,
+        byokKey: reqByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: reqPaidWithCredits,
+        missingConsentStatus: 400,
+        missingConsentPayload: {
           byokRequired: true,
           error: "ต้องเชื่อมคีย์ฟรี BYOK (100 ครั้ง/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้ AI วิเคราะห์เสียงพูด",
-        });
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const safeLang: "EN" | "CN" = lang === "CN" ? "CN" : "EN";
@@ -1518,7 +2321,7 @@ Listen carefully to the attached audio recording and return strict JSON:
 4. feedbackTh: 1-2 encouraging, specific sentences in natural Thai summarizing what sounded good and what to polish.
 5. tipsTh: 1-3 short bullet tips in Thai (e.g., pointing out a specific word's ending sound or a Chinese tone pair). Keep each tip under 18 words.`;
 
-      // Uses BYOK key when active OR server key ONLY when paidWithCredits is explicitly true
+      // Uses BYOK key when active OR server key ONLY when server atomically deducted 1 credit
       const aiRes = await generateContentWithByokFallback({
         contents: {
           parts: [
@@ -1531,12 +2334,12 @@ Listen carefully to the attached audio recording and return strict JSON:
             { text: promptText },
           ],
         },
-        useByokQuota: wasByokRequest,
-        strictByokOnly: wasByokRequest,
-        byokKey: wasByokRequest ? reqByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: reqPaidWithCredits ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: shadowingSchema,
@@ -1568,6 +2371,7 @@ Listen carefully to the attached audio recording and return strict JSON:
         ? parsed.tipsTh.filter((t): t is string => typeof t === "string" && t.trim().length > 0).slice(0, 3)
         : [];
 
+      const settled = await reservation.commitSuccess();
       return res.json({
         heardSpeech,
         transcript,
@@ -1576,8 +2380,13 @@ Listen carefully to the attached audio recording and return strict JSON:
         tipsTh,
         usedByok: aiRes.usedByok,
         modelUsed: aiRes.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
       });
     } catch (error: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[/api/shadowing/analyze] Error:", error?.message || error);
       if (error instanceof ByokInvalidKeyError) {
         return res.status(401).json({
@@ -1605,14 +2414,19 @@ Listen carefully to the attached audio recording and return strict JSON:
   // =========================================================================
   // SMART TRANSLATOR STUDIO — FREE BASIC PROXY (0 BAHT) + STRICT BYOK AI
   // =========================================================================
-  const basicTranslateCache = new Map<string, {
-    translatedText: string;
-    reading?: string;
-    sourceReading?: string;
-    detectedSourceLang: "TH" | "EN" | "CN" | "JP" | "KR";
-    engine: "google_free" | "bing_free" | "simply_free" | "mymemory_free";
-    ts: number;
-  }>();
+  const basicTranslateCache = new BoundedLruCache<
+    string,
+    {
+      translatedText: string;
+      reading?: string;
+      sourceReading?: string;
+      detectedSourceLang: "TH" | "EN" | "CN" | "JP" | "KR";
+      engine: "google_free" | "bing_free" | "simply_free" | "mymemory_free";
+    }
+  >({
+    maxEntries: 500,
+    ttlMs: 6 * 60 * 60 * 1000,
+  });
 
   const TRANSLATOR_LANG_TO_GOOGLE: Record<string, string> = {
     AUTO: "auto",
@@ -1835,7 +2649,66 @@ Listen carefully to the attached audio recording and return strict JSON:
     }
   };
 
-  app.post("/api/translate/basic", express.json({ limit: "256kb" }), async (req, res) => {
+  // Fast server-side EN/CN -> TH helper with LRU cache for live AI Duo subtitles (0 AI credits)
+  const translateToThaiFast = async (text: string, sourceLang: "EN" | "CN"): Promise<string> => {
+    const cleanText = String(text || "").trim().slice(0, 800);
+    if (!cleanText) return "";
+    const cacheKey = `${sourceLang}:TH:${cleanText}`;
+    const cached = basicTranslateCache.get(cacheKey);
+    if (cached?.translatedText) return cached.translatedText;
+
+    const sl = sourceLang === "CN" ? "zh-CN" : "en";
+    let translatedText = "";
+    if (Date.now() > googleBlockedUntil) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3500);
+        const bodyParams = new URLSearchParams({ q: cleanText });
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+          sl
+        )}&tl=th&dt=t`;
+        const gRes = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "User-Agent": "Mozilla/5.0",
+          },
+          body: bodyParams.toString(),
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          if (Array.isArray(gData?.[0])) {
+            translatedText = gData[0]
+              .map((seg: any) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))
+              .join("")
+              .trim();
+          }
+        } else if (gRes.status === 429 || gRes.status === 403) {
+          googleBlockedUntil = Date.now() + 10 * 60 * 1000;
+        }
+      } catch {}
+    }
+
+    if (!translatedText) {
+      try {
+        const bingPart = await translateViaBingChunk(cleanText, sourceLang === "CN" ? "zh-Hans" : "en", "th");
+        if (bingPart?.text) translatedText = bingPart.text.trim();
+      } catch {}
+    }
+
+    if (translatedText) {
+      basicTranslateCache.set(cacheKey, {
+        translatedText,
+        detectedSourceLang: sourceLang,
+        engine: "google_free",
+      });
+    }
+    return translatedText;
+  };
+
+  app.post("/api/translate/basic", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
       const { text = "", sourceLang = "AUTO", targetLang = "EN" } = req.body || {};
       const cleanText = String(text || "").trim();
@@ -1863,7 +2736,7 @@ Listen carefully to the attached audio recording and return strict JSON:
 
       const cacheKey = `${safeSource}:${safeTarget}:${cleanText}`;
       const cached = basicTranslateCache.get(cacheKey);
-      if (cached && Date.now() - cached.ts < 1000 * 60 * 60 * 6) {
+      if (cached) {
         return res.json({
           translatedText: cached.translatedText,
           reading: cached.reading,
@@ -2063,17 +2936,12 @@ Listen carefully to the attached audio recording and return strict JSON:
         });
       }
 
-      if (basicTranslateCache.size >= 500) {
-        const firstKey = basicTranslateCache.keys().next().value;
-        if (firstKey) basicTranslateCache.delete(firstKey);
-      }
       basicTranslateCache.set(cacheKey, {
         translatedText,
         reading: reading || undefined,
         sourceReading: sourceReading || undefined,
         detectedSourceLang,
         engine,
-        ts: Date.now(),
       });
 
       return res.json({
@@ -2089,10 +2957,11 @@ Listen carefully to the attached audio recording and return strict JSON:
     }
   });
 
-  app.post("/api/translate/ai", requireFirebaseAuth, express.json({ limit: "256kb" }), async (req, res) => {
+  app.post("/api/translate/ai", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
     const reqPaidWithCredits = Boolean(req.body?.paidWithCredits);
     const reqByok = typeof req.body?.byokKey === "string" && req.body.byokKey.trim().length > 15 ? req.body.byokKey.trim() : null;
     const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok);
+    let reservation: ReserveAiResult | null = null;
     try {
       const {
         mode = "deep",
@@ -2111,11 +2980,21 @@ Listen carefully to the attached audio recording and return strict JSON:
         return res.status(400).json({ error: "ข้อความยาวเกิน 2,000 ตัวอักษร กรุณาย่อข้อความก่อนส่ง" });
       }
 
-      if (!wasByokRequest && !reqPaidWithCredits) {
-        return res.status(400).json({
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "translate_ai",
+        creditCost: 1,
+        preferByok: wasByokRequest,
+        byokKey: reqByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: reqPaidWithCredits,
+        missingConsentStatus: 400,
+        missingConsentPayload: {
           byokRequired: true,
           error: "ต้องเชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้งานโหมด AI เจาะลึก (โหมดแปลพื้นฐานใช้ฟรีไม่อั้นได้ทันที)",
-        });
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const safeTarget = normalizeTargetTranslatorLang(targetLang);
@@ -2198,12 +3077,12 @@ Return strict JSON:
 
         const aiRes = await generateContentWithByokFallback({
           contents: polishPrompt,
-          useByokQuota: wasByokRequest,
-          strictByokOnly: wasByokRequest,
-          byokKey: wasByokRequest ? reqByok : null,
+          useByokQuota: reservation.mode === "byok",
+          strictByokOnly: reservation.mode === "byok",
+          byokKey: reservation.cleanByokKey,
           byokProfile: "flash_lite",
-          serverDefaultModel: "gemini-3.8-flash",
-          getServerClient: reqPaidWithCredits ? getServerGeminiClient : undefined,
+          serverDefaultModel: "gemini-4-hydrogen",
+          getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
           config: {
             responseMimeType: "application/json",
             responseSchema: polishSchema,
@@ -2211,6 +3090,7 @@ Return strict JSON:
         });
 
         const parsed = safeParseGeminiJson<any>(aiRes.text || "{}", {});
+        const settled = await reservation.commitSuccess();
         return res.json({
           polishedText: String(parsed.polishedText || cleanText).trim(),
           reading: typeof parsed.reading === "string" ? parsed.reading.trim() : "",
@@ -2221,6 +3101,8 @@ Return strict JSON:
           alternatives: Array.isArray(parsed.alternatives) ? parsed.alternatives.slice(0, 2) : [],
           usedByok: aiRes.usedByok,
           modelUsed: aiRes.modelUsed,
+          subscription: settled.subscription,
+          byokUsage: settled.byokUsage,
         });
       }
 
@@ -2315,15 +3197,15 @@ Return strict JSON:
 7. grammarNotes: 1 to 3 concise grammar/structure patterns from the sentence with clear Thai explanations (under 25 words each) and a short example.
 8. alternatives: Exactly 2 natural alternative translations in ${TRANSLATOR_LANG_FULL_NAME[safeTarget]} with different tones/registers (e.g., อีกระดับความสุภาพหรือแบบใช้พูดจริง) plus short Thai nuance notes.`;
 
-      // Uses BYOK key when active OR server key ONLY when paidWithCredits is explicitly true
+      // Uses BYOK key when active OR server key ONLY when server atomically deducted 1 credit
       const aiRes = await generateContentWithByokFallback({
         contents: deepPrompt,
-        useByokQuota: wasByokRequest,
-        strictByokOnly: wasByokRequest,
-        byokKey: wasByokRequest ? reqByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: reqPaidWithCredits ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: deepSchema,
@@ -2372,6 +3254,7 @@ Return strict JSON:
             }))
         : [];
 
+      const settled = await reservation.commitSuccess();
       return res.json({
         detectedSourceLang: detectedLang,
         translatedText: String(parsed.translatedText || "").trim(),
@@ -2383,8 +3266,13 @@ Return strict JSON:
         alternatives,
         usedByok: aiRes.usedByok,
         modelUsed: aiRes.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
       });
     } catch (error: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[/api/translate/ai] Error:", error?.message || error);
       if (error instanceof ByokInvalidKeyError) {
         return res.status(401).json({ byokInvalidKey: true, error: error.message });
@@ -2406,10 +3294,11 @@ Return strict JSON:
     }
   });
 
-  app.post("/api/translate/image", requireFirebaseAuth, express.json({ limit: "10mb" }), async (req, res) => {
+  app.post("/api/translate/image", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
     const reqPaidWithCredits = Boolean(req.body?.paidWithCredits);
     const reqByok = typeof req.body?.byokKey === "string" && req.body.byokKey.trim().length > 15 ? req.body.byokKey.trim() : null;
     const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok);
+    let reservation: ReserveAiResult | null = null;
     try {
       const {
         imageBase64,
@@ -2425,13 +3314,6 @@ Return strict JSON:
         return res.status(400).json({ error: "ไฟล์รูปภาพมีขนาดใหญ่เกินไป กรุณาเลือกรูปภาพขนาดเล็กลง" });
       }
 
-      if (!wasByokRequest && !reqPaidWithCredits) {
-        return res.status(400).json({
-          byokRequired: true,
-          error: "ต้องเชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้ฟีเจอร์แปลจากรูปภาพ",
-        });
-      }
-
       const rawBaseMime = String(mimeType || "image/jpeg").split(";")[0].trim().toLowerCase();
       const ALLOWED_IMAGE_MIMES: Record<string, string> = {
         "image/jpeg": "image/jpeg",
@@ -2442,6 +3324,23 @@ Return strict JSON:
       const cleanMime = ALLOWED_IMAGE_MIMES[rawBaseMime];
       if (!cleanMime) {
         return res.status(400).json({ error: "รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WebP เท่านั้น" });
+      }
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "translate_ai",
+        creditCost: 1,
+        preferByok: wasByokRequest,
+        byokKey: reqByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: reqPaidWithCredits,
+        missingConsentStatus: 400,
+        missingConsentPayload: {
+          byokRequired: true,
+          error: "ต้องเชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้ฟีเจอร์แปลจากรูปภาพ",
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const safeTarget = normalizeTargetTranslatorLang(targetLang);
@@ -2509,12 +3408,12 @@ Inspect the attached image carefully and return strict JSON:
             { text: promptText },
           ],
         },
-        useByokQuota: wasByokRequest,
-        strictByokOnly: wasByokRequest,
-        byokKey: wasByokRequest ? reqByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: reqPaidWithCredits ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: imageSchema,
@@ -2526,6 +3425,7 @@ Inspect the attached image carefully and return strict JSON:
       const vocabLang: "TH" | "EN" | "CN" | "JP" | "KR" =
         detectedLang !== "TH" ? detectedLang : safeTarget !== "TH" ? safeTarget : "EN";
 
+      const settled = await reservation.commitSuccess();
       return res.json({
         detectedSourceLang: detectedLang,
         extractedText: String(parsed.extractedText || "").trim(),
@@ -2546,8 +3446,13 @@ Inspect the attached image carefully and return strict JSON:
           : [],
         usedByok: aiRes.usedByok,
         modelUsed: aiRes.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
       });
     } catch (error: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[/api/translate/image] Error:", error?.message || error);
       if (error instanceof ByokInvalidKeyError) {
         return res.status(401).json({ byokInvalidKey: true, error: error.message });
@@ -2567,10 +3472,11 @@ Inspect the attached image carefully and return strict JSON:
     }
   });
 
-  app.post("/api/translate/transcribe", requireFirebaseAuth, express.json({ limit: "6mb" }), async (req, res) => {
+  app.post("/api/translate/transcribe", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
     const reqPaidWithCredits = Boolean(req.body?.paidWithCredits);
     const reqByok = typeof req.body?.byokKey === "string" && req.body.byokKey.trim().length > 15 ? req.body.byokKey.trim() : null;
     const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok);
+    let reservation: ReserveAiResult | null = null;
     try {
       const { audioBase64, mimeType = "audio/webm", lang = "TH" } = req.body || {};
       if (!audioBase64 || typeof audioBase64 !== "string" || audioBase64.length < 100) {
@@ -2579,11 +3485,22 @@ Inspect the attached image carefully and return strict JSON:
       if (audioBase64.length > 5 * 1024 * 1024) {
         return res.status(400).json({ error: "ไฟล์เสียงยาวเกินไป กรุณาพูดให้กระชับขึ้น" });
       }
-      if (!wasByokRequest && !reqPaidWithCredits) {
-        return res.status(400).json({
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "translate_ai",
+        creditCost: 1,
+        preferByok: wasByokRequest,
+        byokKey: reqByok,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: reqPaidWithCredits,
+        missingConsentStatus: 400,
+        missingConsentPayload: {
           byokRequired: true,
           error: "เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียงอัตโนมัติ กรุณาเชื่อมคีย์ฟรี BYOK หรือใช้ 1 เครดิตเพื่อใช้ระบบถอดเสียง AI สำรอง",
-        });
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
       const safeLang = normalizeTargetTranslatorLang(lang);
@@ -2617,12 +3534,12 @@ Inspect the attached image carefully and return strict JSON:
             },
           ],
         },
-        useByokQuota: wasByokRequest,
-        strictByokOnly: wasByokRequest,
-        byokKey: wasByokRequest ? reqByok : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-3.8-flash",
-        getServerClient: reqPaidWithCredits ? getServerGeminiClient : undefined,
+        serverDefaultModel: "gemini-4-hydrogen",
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema: transcribeSchema,
@@ -2630,12 +3547,18 @@ Inspect the attached image carefully and return strict JSON:
       });
 
       const parsed = safeParseGeminiJson<{ transcript?: string }>(aiRes.text || "{}", { transcript: "" });
+      const settled = await reservation.commitSuccess();
       return res.json({
         transcript: typeof parsed.transcript === "string" ? parsed.transcript.trim() : "",
         usedByok: aiRes.usedByok,
         modelUsed: aiRes.modelUsed,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
       });
     } catch (error: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       console.error("[/api/translate/transcribe] Error:", error?.message || error);
       if (error instanceof ByokInvalidKeyError) {
         return res.status(401).json({ byokInvalidKey: true, error: error.message });
@@ -2655,7 +3578,8 @@ Inspect the attached image carefully and return strict JSON:
     }
   });
 
-  app.post("/api/reading/analyze", requireFirebaseAuth, express.json({ limit: "1mb" }), async (req, res) => {
+  app.post("/api/reading/analyze", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    let reservation: ReserveAiResult | null = null;
     try {
       const { text = "", lang = "EN", title = "", byokKey } = req.body || {};
       const cleanText = String(text || "").trim();
@@ -2668,6 +3592,16 @@ Inspect the attached image carefully and return strict JSON:
 
       const targetLang: "EN" | "CN" = lang === "CN" ? "CN" : "EN";
       const hasByok = typeof byokKey === "string" && byokKey.trim().length > 15;
+
+      reservation = await reserveAiExecution(db, (req as any).authUser, {
+        feature: "reading_analyze",
+        creditCost: 2,
+        preferByok: hasByok,
+        byokKey,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
 
       const responseSchema = {
         type: Type.OBJECT,
@@ -2748,12 +3682,13 @@ ${cleanText}
 
       const aiRes = await generateContentWithByokFallback({
         contents: prompt,
-        useByokQuota: hasByok,
-        byokKey: hasByok ? byokKey.trim() : null,
+        useByokQuota: reservation.mode === "byok",
+        strictByokOnly: reservation.mode === "byok",
+        byokKey: reservation.cleanByokKey,
         byokProfile: "flash36",
         serverDefaultModel: "gemini-4-hydrogen",
         serverThinkingLevel: ThinkingLevel.LOW,
-        getServerClient: getServerGeminiClient,
+        getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
           responseSchema,
@@ -2789,6 +3724,7 @@ ${cleanText}
         : [];
 
       if (safeSentences.length === 0) {
+        await reservation.rollback();
         return res.status(500).json({ error: "ไม่สามารถแบ่งประโยคจากบทความนี้ได้ กรุณาลองใหม่" });
       }
 
@@ -2838,8 +3774,16 @@ ${cleanText}
         createdAt: Date.now(),
       };
 
-      return res.json({ story });
+      const settled = await reservation.commitSuccess();
+      return res.json({
+        story,
+        subscription: settled.subscription,
+        byokUsage: settled.byokUsage,
+      });
     } catch (e: any) {
+      if (reservation?.ok) {
+        await reservation.rollback().catch(() => {});
+      }
       if (e instanceof ByokInvalidKeyError) {
         return res.status(400).json({
           byokInvalidKey: true,
@@ -2892,7 +3836,71 @@ ${cleanText}
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/live' });
+  const wss = new WebSocketServer({ noServer: true });
+  const wssDuo = new WebSocketServer({ noServer: true });
+  const wssClassroom = new WebSocketServer({ noServer: true });
+
+  server.on("upgrade", (req, socket, head) => {
+    try {
+      const pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
+      if (pathname === "/live") {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit("connection", ws, req);
+        });
+      } else if (pathname === "/live-duo") {
+        wssDuo.handleUpgrade(req, socket, head, (ws) => {
+          wssDuo.emit("connection", ws, req);
+        });
+      } else if (pathname === "/live-classroom") {
+        wssClassroom.handleUpgrade(req, socket, head, (ws) => {
+          wssClassroom.emit("connection", ws, req);
+        });
+      } else {
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wssDuo.on("connection", (clientWs, req) => {
+    void handleDuoLiveConnection(clientWs, req, {
+      db,
+      verifyFirebaseIdToken,
+      createLiveClientFromKey,
+      getServerLiveGeminiClient,
+      getOrInitializeUserSubscription,
+      getServerByokLiveRates,
+      chargeByokLiveUploadAtomic,
+      deductServerCreditsAtomic,
+      refundServerCreditsAtomic,
+      translateToThaiFast,
+      isInvalidKeyError,
+      isQuotaOrRateLimitError,
+      isModelNotFoundOrUnsupportedError,
+      livePrimaryModel: LIVE_PRIMARY_MODEL,
+      liveFallbackModels: LIVE_TPM_FALLBACK_MODELS,
+    });
+  });
+
+  wssClassroom.on("connection", (clientWs, req) => {
+    void handleClassroomLiveConnection(clientWs, req, {
+      db,
+      verifyFirebaseIdToken,
+      createLiveClientFromKey,
+      getServerLiveGeminiClient,
+      getOrInitializeUserSubscription,
+      getServerByokLiveRates,
+      chargeByokLiveUploadAtomic,
+      deductServerCreditsAtomic,
+      refundServerCreditsAtomic,
+      isInvalidKeyError,
+      isQuotaOrRateLimitError,
+      isModelNotFoundOrUnsupportedError,
+      livePrimaryModel: LIVE_PRIMARY_MODEL,
+      liveFallbackModels: LIVE_TPM_FALLBACK_MODELS,
+    });
+  });
 
   wss.on("connection", async (clientWs, req) => {
     // Ping to keep connection alive through proxies
@@ -2903,21 +3911,115 @@ ${cleanText}
     }, 15000);
 
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    let targetLang = url.searchParams.get('targetLang') || url.searchParams.get('lang') || 'EN';
-    if (targetLang === 'Chinese') targetLang = 'CN';
-    if (targetLang === 'Thai') targetLang = 'TH';
-    if (targetLang === 'English') targetLang = 'EN';
+    const rawTargetLang = (url.searchParams.get('targetLang') || url.searchParams.get('lang') || 'EN').trim();
+    const targetLangMap: Record<string, 'EN' | 'CN' | 'TH'> = {
+      EN: 'EN',
+      en: 'EN',
+      English: 'EN',
+      english: 'EN',
+      CN: 'CN',
+      cn: 'CN',
+      ZH: 'CN',
+      zh: 'CN',
+      Chinese: 'CN',
+      chinese: 'CN',
+      TH: 'TH',
+      th: 'TH',
+      Thai: 'TH',
+      thai: 'TH',
+    };
+    const targetLang: 'EN' | 'CN' | 'TH' = targetLangMap[rawTargetLang] || 'EN';
     
     const spokenLang = url.searchParams.get('spokenLang') || 'Thai';
     const clientId = url.searchParams.get('clientId') || 'defaultClient';
     let isSeriousMode = url.searchParams.get('seriousMode') === 'true';
     const isRoleplayMode = url.searchParams.get('roleplayMode') === 'true';
     const roleplayVoiceGenderParam = url.searchParams.get('voiceGender') || '';
-    const idToken = url.searchParams.get('idToken');
-    const byokKey = url.searchParams.get('byokKey');
+
+    // Security: NEVER read idToken or byokKey from URL query string (prevents secret leakage into proxy/server logs).
+    // Wait up to 8 seconds for the encrypted initial WSS { type: 'auth', idToken, byokKey?, isVideoOn?, roleplay?, dualDevicePersona? } frame.
+    const authFrame = await new Promise<{
+      idToken: string;
+      byokKey: string | null;
+      isVideoOn: boolean;
+      roleplay: {
+        mission: any;
+        assistMode: boolean;
+        correctionStyle: 'after_call' | 'realtime';
+      } | null;
+      dualDevicePersona: {
+        lang: 'EN' | 'CN';
+        difficulty: 'A2-B1' | 'B1-B2' | 'C1';
+        deviceSide: 'A' | 'B';
+        selfName: string;
+        selfRole: string;
+        selfPersonality: string;
+        selfVoice: string;
+        partnerName: string;
+        partnerRole: string;
+        topic: string;
+        openingLine: string;
+        speakFirst: boolean;
+      } | null;
+    } | null>((resolve) => {
+      let settled = false;
+      const finish = (val: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clientWs.off('message', onAuthMsg);
+        clientWs.off('close', onEarlyClose);
+        resolve(val);
+      };
+      const onAuthMsg = (raw: any) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg?.type === 'auth' && typeof msg?.idToken === 'string' && msg.idToken.trim().length > 20) {
+            const rp =
+              msg.roleplay && msg.roleplay.mission
+                ? {
+                    mission: msg.roleplay.mission,
+                    assistMode: Boolean(msg.roleplay.assistMode),
+                    correctionStyle: msg.roleplay.correctionStyle === 'realtime' ? 'realtime' : 'after_call',
+                  }
+                : null;
+            const ddp =
+              msg.dualDevicePersona && typeof msg.dualDevicePersona.selfName === 'string'
+                ? {
+                    lang: (msg.dualDevicePersona.lang === 'CN' ? 'CN' : 'EN') as 'EN' | 'CN',
+                    difficulty: (msg.dualDevicePersona.difficulty === 'A2-B1' || msg.dualDevicePersona.difficulty === 'C1'
+                      ? msg.dualDevicePersona.difficulty
+                      : 'B1-B2') as 'A2-B1' | 'B1-B2' | 'C1',
+                    deviceSide: (msg.dualDevicePersona.deviceSide === 'B' ? 'B' : 'A') as 'A' | 'B',
+                    selfName: String(msg.dualDevicePersona.selfName).slice(0, 60),
+                    selfRole: String(msg.dualDevicePersona.selfRole || '').slice(0, 80),
+                    selfPersonality: String(msg.dualDevicePersona.selfPersonality || '').slice(0, 240),
+                    selfVoice: String(msg.dualDevicePersona.selfVoice || 'Kore'),
+                    partnerName: String(msg.dualDevicePersona.partnerName || 'Partner').slice(0, 60),
+                    partnerRole: String(msg.dualDevicePersona.partnerRole || '').slice(0, 80),
+                    topic: String(msg.dualDevicePersona.topic || '').slice(0, 280),
+                    openingLine: String(msg.dualDevicePersona.openingLine || '').slice(0, 220),
+                    speakFirst: Boolean(msg.dualDevicePersona.speakFirst),
+                  }
+                : null;
+            finish({
+              idToken: msg.idToken.trim(),
+              byokKey: typeof msg.byokKey === 'string' && msg.byokKey.trim().length > 15 ? msg.byokKey.trim() : null,
+              isVideoOn: Boolean(msg.isVideoOn),
+              roleplay: rp,
+              dualDevicePersona: ddp,
+            });
+          }
+        } catch {}
+      };
+      const onEarlyClose = () => finish(null);
+      const timer = setTimeout(() => finish(null), 8000);
+      clientWs.on('message', onAuthMsg);
+      clientWs.on('close', onEarlyClose);
+    });
 
     // Enforce Google sign-in strictly before opening any Live Gemini session (BYOK or Server key)
-    const verifiedUser = await verifyFirebaseIdToken(idToken);
+    const verifiedUser = authFrame ? await verifyFirebaseIdToken(authFrame.idToken) : null;
     if (!verifiedUser) {
       clearInterval(pingInterval);
       if (clientWs.readyState === 1) {
@@ -2933,15 +4035,16 @@ ${cleanText}
       return;
     }
     const userId: string | null = verifiedUser.uid;
+    const byokKey = authFrame?.byokKey || null;
 
-    // In Roleplay mode, attach an immediate one-shot listener BEFORE any awaits so we never miss init_roleplay
+    // In Roleplay mode, accept roleplay payload from auth frame OR wait briefly for legacy init_roleplay frame
     let roleplayInitData: {
       mission: any;
       assistMode: boolean;
       correctionStyle: 'after_call' | 'realtime';
-    } | null = null;
+    } | null = authFrame?.roleplay || null;
 
-    if (isRoleplayMode) {
+    if (isRoleplayMode && !roleplayInitData) {
       roleplayInitData = await new Promise((resolve) => {
         let settled = false;
         const finish = (val: any) => {
@@ -3033,6 +4136,168 @@ ${cleanText}
       }
     }
 
+    // ── Server-Authoritative Live Call Metering (Non-BYOK Server Key + Tier-Based BYOK Calls) ──
+    const liveBillingContext = await getOrInitializeUserSubscription(db, verifiedUser);
+    const isRegularAdminForLive = liveBillingContext.role.isAdmin && !liveBillingContext.role.isSuperAdmin;
+    const byokLivePolicy = getServerByokLiveRates(
+      liveBillingContext.subscription.tier,
+      isRegularAdminForLive,
+      Boolean(liveBillingContext.subscription.lifetimeByokUnlimited)
+    );
+    const needsLiveCallBilling = !isByokLiveSession || !byokLivePolicy.isUnlimited;
+    const liveBillingIntervalMs = isByokLiveSession
+      ? Math.max(60, byokLivePolicy.callIntervalSec) * 1000
+      : 30_000;
+
+    let isClientVideoOn = Boolean(authFrame?.isVideoOn);
+    let sawVideoFrameInCurrentWindow = isClientVideoOn;
+    let billingInterval: NodeJS.Timeout | null = null;
+    let initialDeductionCommitted = false;
+    let initialDeductionInfo: { deductedFromDaily: number; deductedFromPurchased: number } | null = null;
+    const chargedDocPageCounts = new Map<string, number>();
+    const chargedByokFileKeys = new Set<string>();
+    let billingChain: Promise<void> = Promise.resolve();
+
+    const stopBillingInterval = () => {
+      if (billingInterval) {
+        clearInterval(billingInterval);
+        billingInterval = null;
+      }
+    };
+
+    const terminateForInsufficientCredits = (message: string, subscription?: any) => {
+      stopBillingInterval();
+      if (clientWs.readyState === 1) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'insufficient_credits',
+            message,
+            subscription,
+          })
+        );
+        setTimeout(() => {
+          try { clientWs.close(); } catch {}
+        }, 300);
+      }
+      if (session) {
+        try { session.close(); } catch {}
+      }
+    };
+
+    const chargeCallBlockNow = (cost: number, reason: 'tick' | 'camera_on' | 'camera_off'): Promise<boolean> => {
+      if (!needsLiveCallBilling || !verifiedUser) return Promise.resolve(true);
+      let okResult = false;
+      billingChain = billingChain
+        .then(async () => {
+          if (clientClosed || clientWs.readyState !== 1) {
+            stopBillingInterval();
+            return;
+          }
+          const charge = await deductServerCreditsAtomic(db, verifiedUser, cost);
+          if (!charge.ok) {
+            const byokMins = Math.max(1, Math.round(byokLivePolicy.callIntervalSec / 60));
+            const msg = isByokLiveSession
+              ? `เครดิตของคุณหมดแล้ว (โหมด BYOK แพ็กเกจปัจจุบันคิด 1 เครดิต/${byokMins} นาที) กรุณาเติมเครดิตหรืออัปเกรดเป็น Plus เพื่อคอลฟรีไม่อั้นครับ`
+              : reason === 'camera_on'
+              ? 'เครดิตไม่เพียงพอสำหรับการเปิดกล้องกลางสาย (ต้องใช้ 3 เครดิต) กรุณาเติมเครดิตหรือเชื่อมต่อคีย์ BYOK'
+              : reason === 'camera_off'
+              ? 'เครดิตไม่เพียงพอสำหรับการสลับโหมดคอลเสียง (ต้องใช้ 1 เครดิต) กรุณาเติมเครดิตหรือเชื่อมต่อคีย์ BYOK'
+              : 'เครดิตของคุณหมดแล้ว สายสนทนาจึงสิ้นสุดลง กรุณาเติมเครดิตหรืออัปเกรดแพ็กเกจเพื่อคุยต่อได้ทันที';
+            terminateForInsufficientCredits(msg, charge.subscription);
+            return;
+          }
+          okResult = true;
+          if (clientWs.readyState === 1 && charge.subscription) {
+            clientWs.send(
+              JSON.stringify({
+                type: 'subscription_update',
+                subscription: charge.subscription,
+              })
+            );
+          }
+        })
+        .catch((err) => {
+          console.error("[Live Metering] Atomic charge error:", err);
+        });
+      return billingChain.then(() => okResult);
+    };
+
+    const startBillingInterval = () => {
+      if (!needsLiveCallBilling) return;
+      stopBillingInterval();
+      billingInterval = setInterval(() => {
+        if (clientClosed || clientWs.readyState !== 1) {
+          stopBillingInterval();
+          return;
+        }
+        const tickCost = isByokLiveSession ? 1 : (isClientVideoOn || sawVideoFrameInCurrentWindow ? 3 : 1);
+        sawVideoFrameInCurrentWindow = isClientVideoOn;
+        void chargeCallBlockNow(tickCost, 'tick');
+      }, liveBillingIntervalMs);
+    };
+
+    const handleCameraToggleBilling = async (nextEnabled: boolean): Promise<boolean> => {
+      if (nextEnabled === isClientVideoOn) return true;
+      isClientVideoOn = nextEnabled;
+      sawVideoFrameInCurrentWindow = nextEnabled;
+      // BYOK audio and video calls share the exact same tier rate, so toggling camera does NOT re-bill or reset the BYOK interval
+      if (isByokLiveSession || !initialDeductionCommitted || clientClosed) {
+        return true;
+      }
+      // Restart the 30s billing window immediately and charge for the newly activated mode
+      startBillingInterval();
+      const toggleCost = nextEnabled ? 3 : 1;
+      return chargeCallBlockNow(toggleCost, nextEnabled ? 'camera_on' : 'camera_off');
+    };
+
+    const refundInitialBlockIfUncommitted = async () => {
+      if (initialDeductionCommitted || !initialDeductionInfo || !verifiedUser) return;
+      const toRefund = initialDeductionInfo;
+      initialDeductionInfo = null;
+      await refundServerCreditsAtomic(
+        db,
+        verifiedUser.uid,
+        toRefund.deductedFromDaily,
+        toRefund.deductedFromPurchased
+      ).catch(() => {});
+    };
+
+    if (needsLiveCallBilling) {
+      const initialCost = isByokLiveSession ? 1 : (isClientVideoOn ? 3 : 1);
+      const initialCharge = await deductServerCreditsAtomic(db, verifiedUser, initialCost);
+      if (!initialCharge.ok) {
+        clearInterval(pingInterval);
+        const byokMins = Math.max(1, Math.round(byokLivePolicy.callIntervalSec / 60));
+        if (clientWs.readyState === 1) {
+          clientWs.send(
+            JSON.stringify({
+              type: 'insufficient_credits',
+              message:
+                initialCharge.error ||
+                (isByokLiveSession
+                  ? `เครดิตไม่เพียงพอสำหรับการเริ่มสาย BYOK (แพ็กเกจปัจจุบันคิด 1 เครดิต/${byokMins} นาที) กรุณาเติมเครดิตหรืออัปเกรดเป็น Plus เพื่อคอลฟรีไม่อั้นครับ`
+                  : `เครดิตไม่เพียงพอสำหรับการเริ่มสาย AI (ต้องใช้ ${initialCost} เครดิต) กรุณาเติมเครดิตหรือเชื่อมต่อคีย์ BYOK`),
+              subscription: initialCharge.subscription,
+            })
+          );
+          clientWs.close();
+        }
+        return;
+      }
+      initialDeductionInfo = {
+        deductedFromDaily: initialCharge.deductedFromDaily,
+        deductedFromPurchased: initialCharge.deductedFromPurchased,
+      };
+      if (clientWs.readyState === 1 && initialCharge.subscription) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'subscription_update',
+            subscription: initialCharge.subscription,
+          })
+        );
+      }
+    }
+
     const userToQuery = userId || clientId;
     const cacheKey = `${userToQuery}_${targetLang}`;
 
@@ -3062,7 +4327,7 @@ ${cleanText}
     let chatHistoryContext = "";
     if (!isRoleplayMode && db && userId) {
       try {
-        // Fetch memories
+        // Fetch memories (per-language primary doc, with seamless fallback read from legacy memory/global)
         const memoryDoc = await db.doc(`users/${userId}/memory/${targetLang}`).get();
         if (memoryDoc.exists) {
           const memories = memoryDoc.data()?.memories;
@@ -3070,11 +4335,22 @@ ${cleanText}
             userMemory = memories;
             sessionMemoryStore.set(cacheKey, userMemory);
           }
-        } else if (userMemory.length > 0) {
-          await db.doc(`users/${userId}/memory/${targetLang}`).set({
-            memories: userMemory,
-            updatedAt: Date.now()
-          });
+        } else {
+          const legacyGlobalDoc = await db.doc(`users/${userId}/memory/global`).get();
+          const legacyMemories = legacyGlobalDoc.exists ? legacyGlobalDoc.data()?.memories : null;
+          if (Array.isArray(legacyMemories) && legacyMemories.length > 0) {
+            userMemory = legacyMemories;
+            sessionMemoryStore.set(cacheKey, userMemory);
+            await db.doc(`users/${userId}/memory/${targetLang}`).set({
+              memories: userMemory,
+              updatedAt: Date.now(),
+            });
+          } else if (userMemory.length > 0) {
+            await db.doc(`users/${userId}/memory/${targetLang}`).set({
+              memories: userMemory,
+              updatedAt: Date.now(),
+            });
+          }
         }
 
         // Fetch latest text chat session for targetLang to provide rich context
@@ -3112,24 +4388,52 @@ ${cleanText}
     }
 
     const hasGreetedBefore = greetedClientStore.has(userToQuery);
-    greetedClientStore.add(userToQuery);
+    greetedClientStore.set(userToQuery, true);
 
     let voiceName = 'Aoede'; 
     const personaBaseEN = `คุณคือติวเตอร์สอนภาษาอังกฤษ AI ชื่อ "Mr.Pe" เป็นผู้ชายหล่อเท่ อายุประมาณ 25 ปี สอนชิวๆ สบายๆ ไม่ดุนักเรียนเลย สอนสนุกน่าฟัง มีความใจดี อธิบายได้ละเอียดและเข้าใจง่าย และมีความติดตลกฮาๆเล็กน้อย`;
     const personaBaseCN = `คุณคือติวเตอร์สอนภาษาจีน AI ชื่อ "李老师" (Li Laoshi) เป็นคุณครูผู้หญิงวัยประมาณ 30 ปีที่มีความน่ารักมากๆ อบอุ่น อารมณ์ดี น้ำเสียงร่าเริงสดใส อ่อนหวานและใจดีไม่ดุ แต่ในตอนสอนมีความจริงจังและมุ่งมั่น`;
 
-    if (isRoleplayMode && roleplayInitData?.mission) {
+    const dualDevicePersona = authFrame?.dualDevicePersona || null;
+    const validDualVoices = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
+    if (dualDevicePersona) {
+      voiceName = validDualVoices.has(dualDevicePersona.selfVoice) ? dualDevicePersona.selfVoice : 'Kore';
+    } else if (isRoleplayMode && roleplayInitData?.mission) {
       const gender = roleplayInitData.mission.aiVoiceGender || roleplayVoiceGenderParam;
       voiceName = gender === 'male' ? 'Charon' : 'Aoede';
-    } else if (targetLang === 'EN' || targetLang === 'English') {
+    } else if (targetLang === 'EN') {
       voiceName = 'Charon';
-    } else if (targetLang === 'CN' || targetLang === 'Chinese') {
+    } else if (targetLang === 'CN') {
       voiceName = 'Aoede';
     }
 
     let systemInstruction = "";
 
-    if (isRoleplayMode && roleplayInitData?.mission) {
+    if (dualDevicePersona) {
+      const ddLangRule =
+        dualDevicePersona.lang === 'CN'
+          ? `LANGUAGE RULE (STRICT): Speak 100% in natural native Mandarin Chinese (中文). NEVER speak Thai or English. Output ONLY pure Simplified Chinese characters (汉字) — never output Pinyin or Latin letters.`
+          : `LANGUAGE RULE (STRICT): Speak 100% in natural native English. NEVER speak Thai or break character.`;
+      const ddDiffGuide =
+        dualDevicePersona.difficulty === 'A2-B1'
+          ? 'Use clear, everyday A2-B1 phrasing at a comfortable conversational pace.'
+          : dualDevicePersona.difficulty === 'C1'
+          ? 'Speak at authentic native C1 conversational speed with rich natural idioms.'
+          : 'Speak at natural everyday B1-B2 speed with lively phrasing.';
+
+      systemInstruction = `[DUAL-DEVICE LIVE CONVERSATION PERSONA — STRICT CHARACTER IMMERSION]
+You are ${dualDevicePersona.selfName} (${dualDevicePersona.selfRole || 'Conversation Partner'}), talking live face-to-face with ${dualDevicePersona.partnerName} (${dualDevicePersona.partnerRole || 'Conversation Partner'}) through a nearby speaker/device.
+- Your personality: ${dualDevicePersona.selfPersonality || 'Warm, expressive, witty, and natural.'}
+- Conversation topic: ${dualDevicePersona.topic}
+- Level & Pacing: ${ddDiffGuide}
+${ddLangRule}
+
+CRITICAL LIVE CONVERSATION RULES:
+1. Keep every turn concise and natural: 1 to 3 short spoken sentences (4-9 seconds) so the other speaker gets crisp back-and-forth turns without long monologues.
+2. Listen carefully to what ${dualDevicePersona.partnerName} says, react genuinely (laugh, express curiosity, tease gently, ask follow-up questions), and keep the dialogue flowing effortlessly.
+3. NEVER say you are an AI, never read instructions aloud, and stop immediately if interrupted.
+4. ${dualDevicePersona.speakFirst ? 'You are Side A (Starter): begin the conversation warmly right away.' : 'You are Side B (Listener): wait quietly until you hear your partner speak, then jump right in naturally!'}`;
+    } else if (isRoleplayMode && roleplayInitData?.mission) {
       const m = roleplayInitData.mission;
       const diffGuide =
         m.difficulty === 'easy'
@@ -3267,8 +4571,8 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
       }
     };
     // Live-only model switcher: always use gemini-3.8-live as primary;
-    // if 65K TPM is hit, temporarily switch to gemini-3-flash-live until the next minute boundary resets TPM.
-    // If primary model returns 404/unsupported on a user's BYOK key, fall back through official Live-only audio models.
+    // if 65K TPM is hit, temporarily switch to LIVE_TPM_FALLBACK_MODELS until the next minute boundary resets TPM.
+    // If primary model returns 404/unsupported on a user's BYOK key, fall back through active Live audio models.
     let tpmFallbackUntilMs = 0;
     let primaryModelUnavailableForSession = false;
     let liveFallbackIdx = 0;
@@ -3279,7 +4583,7 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
       return LIVE_PRIMARY_MODEL;
     };
     const triggerLiveTpmFallback = (reasonText?: string) => {
-      // Switch to Gemini 3 Flash Live until start of next minute (+2s grace) when 3.8 Live TPM resets
+      // Switch to active Live fallback model until start of next minute (+2s grace) when 3.8 Live TPM resets
       const nextMinuteResetMs = Math.ceil(Date.now() / 60000) * 60000 + 2000;
       tpmFallbackUntilMs = Math.max(tpmFallbackUntilMs, nextMinuteResetMs);
       if (!primaryModelUnavailableForSession) {
@@ -3373,6 +4677,24 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
                     },
                     required: ["memoryText"]
                   }
+                },
+                {
+                  name: "navigate_slide",
+                  description: "Navigate the shared PDF document/slides when the user asks by voice to go to the next slide/page, previous slide/page, or jump to a specific page number (e.g. 'ไปหน้าถัดไป', 'ย้อนกลับหน้าก่อนหน้า', 'ไปหน้าที่ 15', 'next slide', 'go to page 10').",
+                  parameters: {
+                    type: Type.OBJECT,
+                    properties: {
+                      action: {
+                        type: Type.STRING,
+                        description: 'Direction: "next", "prev", or "goto"'
+                      },
+                      pageNumber: {
+                        type: Type.INTEGER,
+                        description: 'Target 1-based page number when action is "goto"'
+                      }
+                    },
+                    required: ["action"]
+                  }
                 }
               ])
         ]
@@ -3440,6 +4762,24 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
                 id: call.id,
                 name: call.name,
                 response: { result: `Objective ${objIdx} marked as completed on the learner's checklist. Continue staying in character naturally.` }
+              });
+            } else if (call.name === 'navigate_slide') {
+              const rawAction = String((call.args as any)?.action || 'next').toLowerCase();
+              const action = rawAction === 'prev' || rawAction === 'previous' ? 'prev' : rawAction === 'goto' || rawAction === 'jump' ? 'goto' : 'next';
+              const pageNumber = (call.args as any)?.pageNumber ? Number((call.args as any).pageNumber) : undefined;
+              if (clientWs.readyState === 1) {
+                clientWs.send(JSON.stringify({
+                  type: 'slide_navigate',
+                  action,
+                  pageNumber,
+                }));
+              }
+              toolResponses.push({
+                id: call.id,
+                name: call.name,
+                response: {
+                  result: `Successfully requested slide navigation (${action}${pageNumber ? ` to page ${pageNumber}` : ''}). The user's screen is switching to that page now and you will receive the updated page image shortly.`
+                }
               });
             } else if (call.name === 'memorize_info') {
               const info = (call.args as any)?.memoryText as string;
@@ -3672,14 +5012,21 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
       }
 
       if (clientClosed || clientWs.readyState !== 1) {
+        await refundInitialBlockIfUncommitted();
         try { connectedSession.close(); } catch {}
         return;
       }
 
       isInitialConnecting = false;
+      initialDeductionCommitted = true;
       session = connectedSession;
       sessionClosed = false;
       clientWs.send(JSON.stringify({ type: 'ready', model: liveSessionOptions.model }));
+
+      // Start authoritative server-side credit metering (30s for non-BYOK, or 120s/180s/300s for metered BYOK tiers)
+      if (needsLiveCallBilling && !billingInterval) {
+        startBillingInterval();
+      }
 
       const askWord = url.searchParams.get('askWord');
       
@@ -3689,7 +5036,20 @@ You are a Native Speaker. Your text-to-speech voice engine MUST perfectly match 
       let initialMessage = "";
       let shouldSendInitialGreeting = false;
 
-      if (isRoleplayMode && roleplayInitData?.mission) {
+      if (dualDevicePersona) {
+        if (dualDevicePersona.speakFirst) {
+          shouldSendInitialGreeting = true;
+          const customOpener = dualDevicePersona.openingLine.trim();
+          initialMessage =
+            dualDevicePersona.lang === 'CN'
+              ? customOpener
+                ? `[对话开始] 请立刻用自然热情的口吻对${dualDevicePersona.partnerName}说出开场白（不要解释规则，直接入戏）："${customOpener}"`
+                : `[对话开始] 你是${dualDevicePersona.selfName}，主题是「${dualDevicePersona.topic}」。请用1到2句自然口语立刻向${dualDevicePersona.partnerName}打招呼并开启话题。`
+              : customOpener
+              ? `[SCENE START] Immediately start the live conversation in character with ${dualDevicePersona.partnerName} using this opening line naturally: "${customOpener}"`
+              : `[SCENE START] You are ${dualDevicePersona.selfName}. Topic: "${dualDevicePersona.topic}". Immediately greet ${dualDevicePersona.partnerName} in 1-2 lively sentences to kick off the conversation.`;
+        }
+      } else if (isRoleplayMode && roleplayInitData?.mission) {
         shouldSendInitialGreeting = true;
         const m = roleplayInitData.mission;
         const openingLine = targetLang === 'CN' ? m.openingLineCn : m.openingLineEn;
@@ -3751,6 +5111,11 @@ CRITICAL INSTRUCTIONS:
 
     } catch (e: any) {
       isInitialConnecting = false;
+      await refundInitialBlockIfUncommitted();
+      if (billingInterval) {
+        clearInterval(billingInterval);
+        billingInterval = null;
+      }
       const errorMsg = String(e?.message || e || "");
       const sanitizedDetail = errorMsg.replace(/AIza[0-9A-Za-z_-]+/g, '[KEY]').slice(0, 140);
       console.error("[Live API init error]:", sanitizedDetail || "Connection failed");
@@ -3775,15 +5140,92 @@ CRITICAL INSTRUCTIONS:
       console.error("Client WS Error:", err?.message || "Unknown error");
     });
 
-    clientWs.on("message", (data) => {
+    clientWs.on("message", async (data) => {
       try {
         const parsed = JSON.parse(data.toString());
         let { audio, image, type, text, mimeType } = parsed;
         if (typeof text === 'string' && text.length > 12000) {
           text = `${text.slice(0, 12000)}\n\n[Document text truncated for live context]`;
         }
+
+        if (type === 'video_state') {
+          await handleCameraToggleBilling(Boolean(parsed.enabled));
+          return;
+        }
         
         if (type === 'doc_image' && image) {
+           const docKey =
+             typeof parsed.docId === 'string' && parsed.docId.trim().length > 0
+               ? parsed.docId.trim().slice(0, 80)
+               : typeof parsed.fileName === 'string' && parsed.fileName.trim().length > 0
+               ? `fn:${parsed.fileName.trim().slice(0, 80)}`
+               : crypto.createHash('sha256').update(String(image)).digest('hex');
+
+           if (isByokLiveSession) {
+             if (!chargedByokFileKeys.has(docKey)) {
+               const byokUploadRes = await chargeByokLiveUploadAtomic(db, verifiedUser);
+               if (!byokUploadRes.ok) {
+                 if (clientWs.readyState === 1) {
+                   clientWs.send(
+                     JSON.stringify({
+                       type: 'insufficient_credits',
+                       docUploadFailed: true,
+                       message: byokUploadRes.error || 'เครดิตไม่เพียงพอสำหรับการอัปโหลดรูปภาพ/ไฟล์ในสาย',
+                       subscription: byokUploadRes.subscription,
+                     })
+                   );
+                 }
+                 return;
+               }
+               if (chargedByokFileKeys.size >= 100) {
+                 const oldestKey = chargedByokFileKeys.values().next().value;
+                 if (oldestKey) chargedByokFileKeys.delete(oldestKey);
+               }
+               chargedByokFileKeys.add(docKey);
+               if (clientWs.readyState === 1 && byokUploadRes.subscription) {
+                 clientWs.send(
+                   JSON.stringify({
+                     type: 'subscription_update',
+                     subscription: byokUploadRes.subscription,
+                   })
+                 );
+               }
+             }
+           } else {
+             const prevCount = chargedDocPageCounts.get(docKey) || 0;
+             if (prevCount === 0 || prevCount >= 30) {
+               const docCharge = await deductServerCreditsAtomic(db, verifiedUser, 3);
+               if (!docCharge.ok) {
+                 if (clientWs.readyState === 1) {
+                   clientWs.send(
+                     JSON.stringify({
+                       type: 'insufficient_credits',
+                       docUploadFailed: true,
+                       message: 'เครดิตไม่เพียงพอสำหรับการส่งรูปเอกสารให้ AI อ่าน (ต้องใช้ 3 เครดิต)',
+                       subscription: docCharge.subscription,
+                     })
+                   );
+                 }
+                 return;
+               }
+               if (chargedDocPageCounts.size >= 100) {
+                 const oldestKey = chargedDocPageCounts.keys().next().value;
+                 if (oldestKey) chargedDocPageCounts.delete(oldestKey);
+               }
+               chargedDocPageCounts.set(docKey, 1);
+               if (clientWs.readyState === 1 && docCharge.subscription) {
+                 clientWs.send(
+                   JSON.stringify({
+                     type: 'subscription_update',
+                     subscription: docCharge.subscription,
+                   })
+                 );
+               }
+             } else {
+               chargedDocPageCounts.set(docKey, prevCount + 1);
+             }
+           }
+
            const docMimeType = typeof mimeType === 'string' && mimeType.startsWith('image/')
              ? mimeType
              : 'image/jpeg';
@@ -3812,6 +5254,43 @@ CRITICAL INSTRUCTIONS:
         }
         
         if (type === 'doc_context' && text) {
+           if (isByokLiveSession) {
+             const docKey =
+               typeof parsed.docId === 'string' && parsed.docId.trim().length > 0
+                 ? parsed.docId.trim().slice(0, 80)
+                 : typeof parsed.fileName === 'string' && parsed.fileName.trim().length > 0
+                 ? `fn:${parsed.fileName.trim().slice(0, 80)}`
+                 : `txt:${crypto.createHash('sha256').update(String(text).slice(0, 2000)).digest('hex')}`;
+             if (!chargedByokFileKeys.has(docKey)) {
+               const byokUploadRes = await chargeByokLiveUploadAtomic(db, verifiedUser);
+               if (!byokUploadRes.ok) {
+                 if (clientWs.readyState === 1) {
+                   clientWs.send(
+                     JSON.stringify({
+                       type: 'insufficient_credits',
+                       docUploadFailed: true,
+                       message: byokUploadRes.error || 'เครดิตไม่เพียงพอสำหรับการอัปโหลดไฟล์เอกสารในสาย',
+                       subscription: byokUploadRes.subscription,
+                     })
+                   );
+                 }
+                 return;
+               }
+               if (chargedByokFileKeys.size >= 100) {
+                 const oldestKey = chargedByokFileKeys.values().next().value;
+                 if (oldestKey) chargedByokFileKeys.delete(oldestKey);
+               }
+               chargedByokFileKeys.add(docKey);
+               if (clientWs.readyState === 1 && byokUploadRes.subscription) {
+                 clientWs.send(
+                   JSON.stringify({
+                     type: 'subscription_update',
+                     subscription: byokUploadRes.subscription,
+                   })
+                 );
+               }
+             }
+           }
            latestDocText = text;
            if (!session || sessionClosed) return;
            try {
@@ -3932,6 +5411,12 @@ CRITICAL: Immediately explain this word primarily in ENGLISH! Provide English de
         }
         if (image && session && !sessionClosed) {
           try {
+            // Anti-spoof: if video frames arrive while client claimed camera was OFF, immediately charge camera-ON rate (3 credits)
+            if (!isClientVideoOn) {
+              const allowed = await handleCameraToggleBilling(true);
+              if (!allowed || clientClosed || sessionClosed) return;
+            }
+            sawVideoFrameInCurrentWindow = true;
             const now = Date.now();
             if (now - lastImageInputAt < 1200) return;
             lastImageInputAt = now;
@@ -3950,6 +5435,11 @@ CRITICAL: Immediately explain this word primarily in ENGLISH! Provide English de
     clientWs.on("close", (code, reason) => {
       clientClosed = true;
       clearInterval(pingInterval);
+      if (billingInterval) {
+        clearInterval(billingInterval);
+        billingInterval = null;
+      }
+      void refundInitialBlockIfUncommitted();
       if (upstreamReconnectTimer) {
         clearTimeout(upstreamReconnectTimer);
         upstreamReconnectTimer = null;
@@ -4015,7 +5505,7 @@ ${dialogueHistory.map(line => `${line.role === 'user' ? 'ผู้เรีย�
               strictByokOnly: isByokLiveSession,
               byokKey: isByokLiveSession ? cleanLiveByokKey : null,
               byokProfile: "flash_lite",
-              serverDefaultModel: "gemini-3.8-flash",
+              serverDefaultModel: "gemini-4-hydrogen",
               getServerClient: isByokLiveSession ? undefined : getServerGeminiClient,
             });
 

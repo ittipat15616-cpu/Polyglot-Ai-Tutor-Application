@@ -20,14 +20,15 @@ import {
 import { recordShadowingAttempt } from '../../services/shadowingService';
 import {
   BYOK_DAILY_LIMITS,
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
   getByokQuotaStatus,
   getResetTimeLabelThai,
   getStoredByokKey,
 } from '../../services/byokService';
-import { getFirebaseAuthHeaders, openLoginModal } from '../../services/authHeaders';
+import { getFirebaseAuthHeaders, isUserSignedIn, openLoginModal } from '../../services/authHeaders';
 import { syncByokDailyUsageWithFirestore } from '../../services/byokService';
-import { deductCredit, getTotalCredits, loadUserSubscription } from '../../services/subscriptionService';
+import { applyServerSubscriptionSnapshot, getTotalCredits, loadUserSubscription } from '../../services/subscriptionService';
 import { auth } from '../../firebase';
 import ByokQuotaFallbackModal, { QuotaFallbackReason } from '../ByokQuotaFallbackModal';
 
@@ -358,7 +359,7 @@ export default function SentenceShadowingPanel({
     const cacheKey = `${lang}:${sentence}`;
     let base64Audio = modelAudioCache.get(cacheKey);
 
-    if (!base64Audio) {
+    if (!base64Audio && isUserSignedIn()) {
       try {
         const reqBody: Record<string, string> = {
           text: sentence,
@@ -369,7 +370,7 @@ export default function SentenceShadowingPanel({
         }
         const res = await fetch('/api/synthesize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getFirebaseAuthHeaders(),
           body: JSON.stringify(reqBody),
         });
         if (res.ok) {
@@ -543,6 +544,11 @@ export default function SentenceShadowingPanel({
       if (sessionIdRef.current !== sid) return;
 
       if (!res.ok) {
+        if (data?.subscription) {
+          applyServerSubscriptionSnapshot(data.subscription);
+        } else if (paidWithCredits) {
+          void loadUserSubscription(true);
+        }
         if (res.status === 401 && !data?.byokInvalidKey) {
           setNeedsLoginPrompt(true);
           setErrorMsg(data?.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI วิเคราะห์เสียงพูดครับ');
@@ -568,6 +574,7 @@ export default function SentenceShadowingPanel({
       const heardSpeech = Boolean(data?.heardSpeech && transcript.length > 0);
 
       if (!heardSpeech) {
+        if (paidWithCredits) void loadUserSubscription(true);
         setErrorMsg(
           'AI ยังไม่ได้ยินเสียงพูดชัดเจนในคลิปนี้ (ยังไม่หักสิทธิ์/เครดิต) ลองกด "ฟังเสียงของฉัน" เช็กไมค์ หรือพูดใกล้ไมโครโฟนมากขึ้นแล้วลองใหม่นะ'
         );
@@ -575,10 +582,18 @@ export default function SentenceShadowingPanel({
       }
 
       if (paidWithCredits) {
-        await deductCredit(1);
+        if (data?.subscription) {
+          applyServerSubscriptionSnapshot(data.subscription);
+        } else {
+          await loadUserSubscription(true);
+        }
         setLastUsedPaidCredits(true);
       } else {
-        await consumeByokFreeQuota('shadowing_analyze');
+        if (data?.byokUsage) {
+          applyServerByokUsageSnapshot(data.byokUsage);
+        } else {
+          await consumeByokFreeQuota('shadowing_analyze');
+        }
         setLastUsedPaidCredits(false);
       }
       if (sessionIdRef.current !== sid) return;

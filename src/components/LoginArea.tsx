@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, LogIn } from 'lucide-react';
 import { googleSignIn } from '../firebase';
+import { showAlert } from './AppDialogProvider';
 
 export interface UserProfile {
   uid?: string;
@@ -34,7 +35,11 @@ export default function LoginArea({ onLogin, onClose }: LoginAreaProps) {
       }
     } catch (error: any) {
       console.error('Google Sign In failed:', error);
-      alert('การเข้าสู่ระบบด้วย Google ไม่สำเร็จ: ' + (error?.message || 'กรุณาลองใหม่อีกครั้ง'));
+      await showAlert({
+        title: 'เข้าสู่ระบบไม่สำเร็จ',
+        message: 'การเข้าสู่ระบบด้วย Google ไม่สำเร็จ: ' + (error?.message || 'กรุณาลองใหม่อีกครั้ง'),
+        tone: 'danger',
+      });
     } finally {
       setIsSigningInWithGoogle(false);
     }

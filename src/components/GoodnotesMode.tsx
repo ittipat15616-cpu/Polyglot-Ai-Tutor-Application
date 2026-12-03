@@ -5,6 +5,7 @@ import { ChevronLeft, Home, Play, RotateCcw, ArrowRight, Volume2, CheckCircle2, 
 import { GoodnotesDeckState, loadGoodnotesDeckState, saveGoodnotesDeckState } from '../services/userPersistence';
 import HanziWriter from 'hanzi-writer';
 import { useRef } from 'react';
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../services/authHeaders';
 
 // Utils
 function getDecks(totalLength: number) {
@@ -426,6 +427,11 @@ function DeckPlayer({ level, lang, deckIndex, deckBounds, allLevelVocab, onBackT
       try { audioRef.current.pause(); } catch(e) {}
     }
 
+    if (!isUserSignedIn()) {
+      playLocalFallback(wordText);
+      return;
+    }
+
     try {
       const reqBody: any = { text: wordText, lang: lang === 'CN' ? 'CN' : 'EN' };
       if (lang !== 'CN') {
@@ -433,9 +439,12 @@ function DeckPlayer({ level, lang, deckIndex, deckBounds, allLevelVocab, onBackT
       }
       const response = await fetch('/api/synthesize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getFirebaseAuthHeaders(),
         body: JSON.stringify(reqBody)
       });
+      if (!response.ok) {
+        throw new Error(`TTS HTTP ${response.status}`);
+      }
       const data = await response.json();
       if (data.audio) {
         const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);

@@ -1,3 +1,5 @@
+import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
+
 let currentAudio: HTMLAudioElement | null = null;
 const audioDataUriCache = new Map<string, string>();
 
@@ -28,11 +30,11 @@ export async function playRoleplayPhraseAudio(
   const cacheKey = `${lang}:${clean}`;
   let dataUri = audioDataUriCache.get(cacheKey);
 
-  if (!dataUri) {
+  if (!dataUri && isUserSignedIn()) {
     try {
       const resp = await fetch('/api/synthesize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getFirebaseAuthHeaders(),
         body: JSON.stringify({ text: clean, lang }),
       });
       if (resp.ok) {

@@ -22,13 +22,14 @@ import {
 import { auth } from '../../firebase';
 import { getFirebaseAuthHeaders, openLoginModal } from '../../services/authHeaders';
 import {
-  deductCredit,
+  applyServerSubscriptionSnapshot,
   getTotalCredits,
   loadUserSubscription,
 } from '../../services/subscriptionService';
 import {
   BYOK_SUBTITLE_MAX_BASE64_BYTES,
   BYOK_SUBTITLE_MAX_DURATION_SEC,
+  applyServerByokUsageSnapshot,
   consumeByokFreeQuota,
   getByokQuotaStatus,
   getResetTimeLabelThai,
@@ -345,6 +346,8 @@ export default function SubtitlePreviewModal({
         byokInvalidKey?: boolean;
         byokQuotaExhausted?: boolean;
         usedByok?: boolean;
+        subscription?: any;
+        byokUsage?: any;
       } = {};
       try {
         data = JSON.parse(rawText);
@@ -357,6 +360,12 @@ export default function SubtitlePreviewModal({
       }
 
       if (!response.ok) {
+        if (data.subscription) {
+          const synced = applyServerSubscriptionSnapshot(data.subscription);
+          setCreditBalance(getTotalCredits(synced));
+        } else if (!useByokNow) {
+          void loadUserSubscription(true).then((s) => setCreditBalance(getTotalCredits(s)));
+        }
         if (data.authRequired || (response.status === 401 && !data.byokInvalidKey)) {
           setNeedsLoginError(true);
           throw new Error(data.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ Gemini AI ครับ');
@@ -373,20 +382,29 @@ export default function SubtitlePreviewModal({
         : [];
 
       if (generated.length === 0) {
+        if (!useByokNow) {
+          void loadUserSubscription(true).then((s) => setCreditBalance(getTotalCredits(s)));
+        }
         setSubError(
           'ไม่พบเสียงพูดที่ชัดเจนในวิดีโอนี้ (ไม่ได้หักสิทธิ์ BYOK หรือเครดิต) คุณสามารถกด "+ เพิ่มประโยค" เพื่อพิมพ์เองได้ครับ'
         );
         setShowEditorPanel(true);
       } else {
-        // Consume BYOK daily quota OR deduct 5 credits ONLY after Gemini AI returned real subtitles
+        // Sync authoritative server BYOK daily quota OR credit balance immediately after success
         let updatedByokQuota = latestQuota;
         if (useByokNow) {
-          await consumeByokFreeQuota('video_subtitle');
+          if (data.byokUsage) {
+            applyServerByokUsageSnapshot(data.byokUsage);
+          } else {
+            await consumeByokFreeQuota('video_subtitle');
+          }
           updatedByokQuota = getByokQuotaStatus('video_subtitle');
           setByokQuota(updatedByokQuota);
         } else {
-          const deductRes = await deductCredit('video_subtitle');
-          setCreditBalance(getTotalCredits(deductRes.newState));
+          const syncedSub = data.subscription
+            ? applyServerSubscriptionSnapshot(data.subscription)
+            : await loadUserSubscription(true);
+          setCreditBalance(getTotalCredits(syncedSub));
         }
 
         setSubtitles(generated);

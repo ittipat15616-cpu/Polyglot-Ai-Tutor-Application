@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { showPrompt } from './AppDialogProvider';
 import { 
   Key, 
   CheckCircle2, 
@@ -29,7 +30,8 @@ import {
   Lock,
   LogIn,
   BookOpen,
-  Languages
+  Languages,
+  HelpCircle,
 } from 'lucide-react';
 import { 
   getStoredByokKey, 
@@ -37,6 +39,8 @@ import {
   removeStoredByokKey, 
   validateApiKeyWithServer,
   getByokCallRates,
+  formatByokCallRateShort,
+  formatByokUploadRateShort,
   syncByokKeyWithFirestore,
   syncByokDailyUsageWithFirestore,
   getByokDailyUsage,
@@ -45,8 +49,9 @@ import {
   getResetTimeLabelThai
 } from '../services/byokService';
 import { openLoginModal } from '../services/authHeaders';
-import { UserSubscriptionState } from '../types/subscription';
+import { UserSubscriptionState, TIER_CONFIGS, isAdminEmail, isSuperAdminEmail } from '../types/subscription';
 import { auth } from '../firebase';
+import { openTutorialGuide } from '../utils/tutorialContext';
 
 interface ByokModalProps {
   isOpen: boolean;
@@ -120,7 +125,14 @@ export const ByokModal: React.FC<ByokModalProps> = ({
   if (!isOpen) return null;
 
   const currentTier = subState?.tier || 'FREE';
-  const currentRates = getByokCallRates(currentTier);
+  const hasLifetimeByok = Boolean(subState?.lifetimeByokUnlimited);
+  const isRegularAdmin = isAdminEmail(auth.currentUser?.email) && !isSuperAdminEmail(auth.currentUser?.email);
+  const currentRates = getByokCallRates(currentTier, isRegularAdmin, hasLifetimeByok);
+  const activeTierName = hasLifetimeByok
+    ? `${TIER_CONFIGS[currentTier]?.name || currentTier} + BYOK ตลอดชีพ`
+    : TIER_CONFIGS[currentTier]?.name || currentTier;
+  const callRateLabel = formatByokCallRateShort(currentRates);
+  const uploadRateLabel = formatByokUploadRateShort(currentRates, subState?.byokUploadCount);
 
   const handlePasteFromClipboard = async () => {
     if (!auth.currentUser) {
@@ -142,7 +154,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
       }
 
       if (!pastedText || !pastedText.trim()) {
-        const promptResult = window.prompt("กรุณากดค้างในช่องนี้แล้วเลือก 'วาง' (Paste) เพื่อใส่ API Key:");
+        const promptResult = await showPrompt({
+          title: 'วาง Gemini API Key',
+          message: "กรุณากดค้างในช่องด้านล่างแล้วเลือก 'วาง' (Paste) เพื่อใส่ API Key ของคุณ",
+          placeholder: 'AIza...',
+          confirmLabel: 'ใช้คีย์นี้',
+          cancelLabel: 'ยกเลิก',
+        });
         if (promptResult) {
           pastedText = promptResult;
         }
@@ -157,7 +175,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
       }
     } catch (err) {
       console.error('Failed to paste from clipboard:', err);
-      const promptResult = window.prompt("กรุณากดค้างในช่องนี้แล้วเลือก 'วาง' (Paste) เพื่อใส่ API Key:");
+      const promptResult = await showPrompt({
+        title: 'วาง Gemini API Key',
+        message: "กรุณากดค้างในช่องด้านล่างแล้วเลือก 'วาง' (Paste) เพื่อใส่ API Key ของคุณ",
+        placeholder: 'AIza...',
+        confirmLabel: 'ใช้คีย์นี้',
+        cancelLabel: 'ยกเลิก',
+      });
       if (promptResult && promptResult.trim()) {
         setApiKeyInput(promptResult.trim());
         setPasteSuccess(true);
@@ -231,6 +255,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
     return key.slice(0, 6) + '••••••••••••' + key.slice(-4);
   };
 
+  const handleOpenTutorial = () => {
+    openTutorialGuide('modal_byok', {
+      modalLayer: true,
+      topicKeys: ['modal_byok'],
+    });
+  };
+
   return (
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
@@ -241,14 +272,14 @@ export const ByokModal: React.FC<ByokModalProps> = ({
           className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col max-h-[92vh]"
         >
           {/* Header */}
-          <div className="p-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+          <div className="p-5 sm:p-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white flex items-start sm:items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0">
                 <Key size={24} />
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-xl font-bold text-white">ตั้งค่า Gemini API Key (BYOK)</h2>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg sm:text-xl font-bold text-white">ตั้งค่า Gemini API Key (BYOK)</h2>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 uppercase tracking-wide">
                     Bring Your Own Key
                   </span>
@@ -259,24 +290,41 @@ export const ByokModal: React.FC<ByokModalProps> = ({
               </div>
             </div>
 
-            <button
-              onClick={onClose}
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/80 hover:text-white transition-colors"
-            >
-              ✕
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenTutorial}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="แนะนำวิธีตั้งค่า Gemini API Key (BYOK)"
+                aria-label="แนะนำวิธีตั้งค่า Gemini API Key (BYOK)"
+              >
+                <HelpCircle size={14} className="shrink-0" />
+                <span className="hidden sm:inline">แนะนำวิธีใช้</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="ปิดหน้าต่างตั้งค่า BYOK"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/80 hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
           </div>
 
           {/* Scrollable Content */}
           <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-700 text-sm">
             {/* Current Status Box */}
-            <div className={`p-4 rounded-2xl border transition-all ${
+            <div
+              id="tutorial-byok-status"
+              className={`p-4 rounded-2xl border transition-all ${
               !isSignedIn
                 ? 'bg-rose-50/80 border-rose-200'
                 : activeKey 
                 ? 'bg-emerald-50/80 border-emerald-200' 
                 : 'bg-amber-50/70 border-amber-200'
-            }`}>
+            }`}
+            >
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2.5">
                   {!isSignedIn ? (
@@ -344,47 +392,52 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                 <div className="mt-3 pt-3 border-t border-emerald-200/60 text-xs text-emerald-900 flex items-center gap-2">
                   <Sparkles size={16} className="text-emerald-600 shrink-0" />
                   <span>
-                    สิทธิ์ปัจจุบันของคุณ ({subState?.tier || 'FREE'}): <strong>{currentRates.label}</strong>
+                    สิทธิ์ปัจจุบันของคุณ ({hasLifetimeByok ? 'BYOK ตลอดชีพ' : (subState?.tier || 'FREE')}): <strong>{currentRates.label}</strong>
                   </span>
                 </div>
               )}
             </div>
 
             {/* Cloud Sync Status Banner */}
-            {isSignedIn && auth.currentUser ? (
-              <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900 shadow-2xs">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-blue-100 flex items-center justify-center text-blue-600 shrink-0">
-                    <Cloud size={18} />
-                  </div>
-                  <div>
-                    <div className="font-bold flex items-center gap-1.5">
-                      <span>ซิงค์กับบัญชี Google อัตโนมัติ</span>
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <div id="tutorial-byok-cloud-sync">
+              {isSignedIn && auth.currentUser ? (
+                <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-2xl flex items-center justify-between text-xs text-blue-900 shadow-2xs">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+                      <Cloud size={18} />
                     </div>
-                    <div className="text-[11px] text-blue-700 font-mono mt-0.5">
-                      {auth.currentUser.email}
+                    <div>
+                      <div className="font-bold flex items-center gap-1.5">
+                        <span>ซิงค์กับบัญชี Google อัตโนมัติ</span>
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                      </div>
+                      <div className="text-[11px] text-blue-700 font-mono mt-0.5">
+                        {auth.currentUser.email}
+                      </div>
                     </div>
                   </div>
+                  <div className="hidden sm:flex items-center gap-1 text-[11px] text-blue-600 bg-white/70 px-2.5 py-1 rounded-lg border border-blue-100 font-medium">
+                    <Smartphone size={13} />
+                    <span>+</span>
+                    <Laptop size={13} />
+                    <span>ใช้ได้ทุกอุปกรณ์ ไม่ต้องกรอกซ้ำ</span>
+                  </div>
                 </div>
-                <div className="hidden sm:flex items-center gap-1 text-[11px] text-blue-600 bg-white/70 px-2.5 py-1 rounded-lg border border-blue-100 font-medium">
-                  <Smartphone size={13} />
-                  <span>+</span>
-                  <Laptop size={13} />
-                  <span>ใช้ได้ทุกอุปกรณ์ ไม่ต้องกรอกซ้ำ</span>
+              ) : (
+                <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-2xl flex items-center justify-between gap-2.5 text-xs text-amber-900">
+                  <div className="flex items-center gap-2.5">
+                    <Lock size={16} className="text-amber-600 shrink-0" />
+                    <span>กรุณาเข้าสู่ระบบด้วยบัญชี Google เพื่อปลดล็อกการใส่ API Key และซิงค์สิทธิ์ฟรีรายวันของคุณ</span>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-2xl flex items-center justify-between gap-2.5 text-xs text-amber-900">
-                <div className="flex items-center gap-2.5">
-                  <Lock size={16} className="text-amber-600 shrink-0" />
-                  <span>กรุณาเข้าสู่ระบบด้วยบัญชี Google เพื่อปลดล็อกการใส่ API Key และซิงค์สิทธิ์ฟรีรายวันของคุณ</span>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* 3-Step Frictionless Guide */}
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50/90 via-purple-50/60 to-emerald-50/70 border border-indigo-100 shadow-2xs space-y-3">
+            <div
+              id="tutorial-byok-steps"
+              className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50/90 via-purple-50/60 to-emerald-50/70 border border-indigo-100 shadow-2xs space-y-3"
+            >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                 <div className="flex items-center gap-2">
                   <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shadow-xs">
@@ -458,7 +511,10 @@ export const ByokModal: React.FC<ByokModalProps> = ({
             </div>
 
             {/* Video Tutorial Section */}
-            <div className="p-4 rounded-2xl bg-gradient-to-b from-indigo-50/70 to-slate-50 border border-indigo-100/90 shadow-2xs space-y-3">
+            <div
+              id="tutorial-byok-video"
+              className="p-4 rounded-2xl bg-gradient-to-b from-indigo-50/70 to-slate-50 border border-indigo-100/90 shadow-2xs space-y-3"
+            >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-xs shrink-0">
@@ -515,7 +571,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
             </div>
 
             {/* Input Section */}
-            <div className="space-y-3">
+            <div id="tutorial-byok-input" className="space-y-3">
               <div className="flex items-center justify-between">
                 <label className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
                   <Key size={16} className="text-indigo-600" />
@@ -683,9 +739,9 @@ export const ByokModal: React.FC<ByokModalProps> = ({
             <div className="p-3.5 bg-gradient-to-r from-amber-500/10 via-amber-50/50 to-emerald-50/50 border border-amber-200/90 rounded-2xl flex items-start gap-2.5 text-xs text-amber-950 shadow-2xs">
               <span className="text-base shrink-0">💡</span>
               <div className="space-y-0.5">
-                <div className="font-bold text-amber-900">ทำครั้งเดียวใช้ได้ตลอดไป คุ้มสุดทุกแพ็กเกจ:</div>
+                <div className="font-bold text-amber-900">ทำครั้งเดียวใช้ได้ตลอดไป ประหยัดเครดิตได้ทุกแพ็กเกจ:</div>
                 <div className="text-slate-600 leading-relaxed">
-                  API Key นี้จะผูกกับบัญชีของคุณตลอดไป ใช้คอลเสียง & วิดีโอคอล AI และสรุปความจำหลังคอลติวเตอร์ <strong>ฟรีไม่อั้น</strong> พร้อมโควตาฟรีประจำวันสำหรับ <strong>แปลภาษา AI เจาะลึก ({BYOK_DAILY_LIMITS.translate_ai} ครั้ง/วัน · แปลพื้นฐานฟรีไม่อั้น)</strong>, <strong>สอบศัพท์ ({BYOK_DAILY_LIMITS.vocab_exam} ครั้ง/วัน)</strong>, <strong>วิเคราะห์เสียงฝึกพูดตามประโยค ({BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง/วัน)</strong>, <strong>ตรวจข้อสอบ AI ({BYOK_DAILY_LIMITS.mock_test} ครั้ง/วัน · Reading/Listening ฟรีไม่จำกัด)</strong>, <strong>แปลเพลงใหม่คาราโอเกะ ({BYOK_DAILY_LIMITS.karaoke_translate} เพลง/วัน)</strong>, <strong>อธิบายคำศัพท์ในเพลงด้วย AI ({BYOK_DAILY_LIMITS.karaoke_explain} คำ/วัน)</strong>, <strong>วิเคราะห์บทความส่วนตัว ({BYOK_DAILY_LIMITS.reading_analyze} บทความ/วัน)</strong>, <strong>Roleplay สร้างด่านเอง ({BYOK_DAILY_LIMITS.roleplay_custom} ด่าน/วัน) & สรุปคะแนน AI ({BYOK_DAILY_LIMITS.roleplay_report} ครั้ง/วัน)</strong> และ <strong>ใส่ซับวิดีโอ AI ({BYOK_DAILY_LIMITS.video_subtitle} คลิป/วัน ≤5 นาที)</strong>
+                  API Key นี้จะผูกกับบัญชีของคุณตลอดไป ช่วยลดค่าเครดิตคอลเสียง & วิดีโอคอลสดทุกโหมดตามระดับแพ็กเกจ (<strong>Plus 199฿, แพ็กเกจ BYOK ตลอดชีพ 1,590฿ / ครบชุด 2,590฿ และช่วงทดลอง 1 เดือน คอลฟรีไม่อั้น 0 เครดิต</strong>) สรุปความจำหลังคอลติวเตอร์ฟรี พร้อมโควตาฟรีประจำวันสำหรับ <strong>แปลภาษา AI เจาะลึก ({BYOK_DAILY_LIMITS.translate_ai} ครั้ง/วัน · แปลพื้นฐานฟรีไม่อั้น)</strong>, <strong>สอบศัพท์ ({BYOK_DAILY_LIMITS.vocab_exam} ครั้ง/วัน)</strong>, <strong>วิเคราะห์เสียงฝึกพูดตามประโยค ({BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง/วัน)</strong>, <strong>ตรวจข้อสอบ AI ({BYOK_DAILY_LIMITS.mock_test} ครั้ง/วัน · Reading/Listening ฟรีไม่จำกัด)</strong>, <strong>แปลเพลงใหม่คาราโอเกะ ({BYOK_DAILY_LIMITS.karaoke_translate} เพลง/วัน)</strong>, <strong>อธิบายคำศัพท์ในเพลงด้วย AI ({BYOK_DAILY_LIMITS.karaoke_explain} คำ/วัน)</strong>, <strong>วิเคราะห์บทความส่วนตัว ({BYOK_DAILY_LIMITS.reading_analyze} บทความ/วัน)</strong>, <strong>Roleplay สร้างด่านเอง ({BYOK_DAILY_LIMITS.roleplay_custom} ด่าน/วัน) & สรุปคะแนน AI ({BYOK_DAILY_LIMITS.roleplay_report} ครั้ง/วัน)</strong> และ <strong>ใส่ซับวิดีโอ AI ({BYOK_DAILY_LIMITS.video_subtitle} คลิป/วัน ≤5 นาที)</strong>
                 </div>
               </div>
             </div>
@@ -695,7 +751,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                   <Zap size={16} className="text-amber-500" />
-                  สิทธิประโยชน์สำหรับผู้เชื่อมต่อ BYOK (ทุกแพ็กเกจ)
+                  สิทธิประโยชน์สำหรับผู้เชื่อมต่อ BYOK (อ้างอิงตามแพ็กเกจ)
                 </h3>
                 <span className="text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
                   รีเซ็ตโควตาทุกวัน {getResetTimeLabelThai()}
@@ -707,27 +763,55 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                   <div className="flex items-center gap-2">
                     <Sparkles size={16} className="text-emerald-600 shrink-0" />
                     <span className="font-bold text-emerald-950 text-xs sm:text-sm">
-                      ครอบคลุมทุกแพ็กเกจในระบบ (ปลอดภัยต่อ Free Tier ของ Google)
+                      ครอบคลุมทุกโหมดคอลสด (คุย 1-1 • Roleplay • AI คุยกันเอง • ห้องเรียน AI)
                     </span>
                   </div>
                   <span className="text-[11px] text-emerald-800 font-semibold">
-                    Free • Testing • Starter • Basic • Plus
+                    สิทธิ์ปัจจุบัน: {activeTierName}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Tier-Based BYOK Live Call & Upload Comparison Strip */}
+                <div id="tutorial-byok-rates" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                  <div className={`p-2.5 rounded-xl border ${currentTier === 'FREE' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
+                    <div className="font-bold text-slate-800">Free Plan (฿0)</div>
+                    <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 2 นาที</div>
+                    <div className="text-slate-500">ส่งรูป/ไฟล์ 1 เครดิต/ครั้ง</div>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${currentTier === 'STARTER' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
+                    <div className="font-bold text-slate-800">Starter (฿69)</div>
+                    <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 3 นาที</div>
+                    <div className="text-slate-500">ส่งรูป/ไฟล์ครบ 3 ครั้งหัก 1 เครดิต</div>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${currentTier === 'BASIC' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
+                    <div className="font-bold text-slate-800">Basic (฿129)</div>
+                    <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 5 นาที</div>
+                    <div className="text-emerald-700 font-semibold">ส่งรูป/ไฟล์ฟรี (0 เครดิต)</div>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${(hasLifetimeByok || currentTier === 'PLUS' || currentTier === 'TESTING' || currentTier === 'ULTRA' || isRegularAdmin) ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300' : 'bg-white/90 border-slate-200'}`}>
+                    <div className="font-bold text-emerald-900">Plus / BYOK ตลอดชีพ / ทดลอง</div>
+                    <div className="text-emerald-700 font-extrabold mt-0.5">คอลฟรีไม่อั้น (0 เครดิต)</div>
+                    <div className="text-emerald-700 font-semibold">ส่งรูป/ไฟล์ฟรี (0 เครดิต)</div>
+                  </div>
+                </div>
+
+                <div id="tutorial-byok-quotas" className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1.5 text-indigo-700 font-bold text-xs">
                         <PhoneCall size={14} className="shrink-0" />
-                        <span>คอลเสียง & วิดีโอคอล AI</span>
+                        <span>คอลเสียง & วิดีโอคอล AI (แพ็กของคุณ)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">ไม่จำกัด</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${currentRates.isCallUnlimited ? 'text-emerald-700 bg-emerald-50' : 'text-indigo-700 bg-indigo-50'}`}>
+                        {currentRates.isCallUnlimited ? 'ไม่อั้น' : activeTierName}
+                      </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรีไม่อั้น (0 เครดิต)</div>
-                    <div className="text-[11px] text-slate-500 flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1"><Video size={11} /> วิดีโอคอล</span>
-                      <span className="inline-flex items-center gap-1"><ImageIcon size={11} /> ส่งรูป/เอกสารฟรี</span>
+                    <div className={`text-sm font-black ${currentRates.isCallUnlimited ? 'text-emerald-700' : 'text-indigo-700'}`}>
+                      {callRateLabel}
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex items-center flex-wrap gap-2">
+                      <span className="inline-flex items-center gap-1"><Video size={11} /> เสียง & วิดีโอเรตเดียวกัน</span>
+                      <span className="inline-flex items-center gap-1"><ImageIcon size={11} /> {uploadRateLabel}</span>
                     </div>
                   </div>
 

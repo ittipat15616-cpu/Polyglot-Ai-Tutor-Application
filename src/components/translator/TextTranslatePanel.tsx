@@ -404,7 +404,7 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
     const SpeechRecognitionCtor =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognitionCtor) {
-      onNotify('เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียงโดยตรง แนะนำใช้โหมด "ล่าม 2 ฝั่ง" แทนครับ');
+      onNotify('เบราว์เซอร์นี้ไม่รองรับการพิมพ์ด้วยเสียงโดยตรง กรุณาพิมพ์ข้อความหรือใช้ Chrome / Edge ครับ');
       return;
     }
 
@@ -443,7 +443,10 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Language & Engine Bar */}
-      <div className="bg-white border border-indigo-100 rounded-2xl p-3 sm:p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div
+        id="tutorial-translate-lang-engine"
+        className="bg-white border border-indigo-100 rounded-2xl p-3 sm:p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3"
+      >
         {/* Language Pickers + Swap */}
         <div className="flex items-center gap-2 flex-1 min-w-0">
           <select
@@ -540,7 +543,10 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
       </div>
 
       {/* Main Split Translation Workspace (50% / 50% on Desktop) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 bg-white border border-indigo-100 rounded-2xl overflow-hidden shadow-xs">
+      <div
+        id="tutorial-translate-workspace"
+        className="grid grid-cols-1 lg:grid-cols-2 bg-white border border-indigo-100 rounded-2xl overflow-hidden shadow-xs"
+      >
         {/* Left Pane: Source Input */}
         <div className="flex flex-col border-b lg:border-b-0 lg:border-r border-indigo-100/90 min-h-[250px]">
           <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
@@ -782,7 +788,10 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
       </div>
 
       {/* Inline Tone Switcher Bar */}
-      <div className="bg-white border border-indigo-100 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+      <div
+        id="tutorial-translate-tone-bar"
+        className="bg-white border border-indigo-100 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5"
+      >
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-bold text-slate-600">ปรับโทนภาษา (AI):</span>
           {TRANSLATOR_TONES.map((t) => {
@@ -852,7 +861,7 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
 
       {/* Progressive Learning Concept Deck (shown after AI Deep Translate completes) */}
       {deepResult && (
-        <div className="space-y-4">
+        <div id="tutorial-translate-breakdown" className="space-y-4">
           {/* 1. Vocabulary Breakdown -> 1-Click Save to SRS Wordbook */}
           {deepResult.breakdown.length > 0 && (
             <section className="space-y-2.5">
