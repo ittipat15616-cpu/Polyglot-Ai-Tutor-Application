@@ -36,6 +36,7 @@ export class TranslatorAiError extends Error {
   byokQuotaExhausted?: boolean;
   byokInvalidKey?: boolean;
   insufficientCredits?: boolean;
+  serviceUnavailable?: boolean;
 
   constructor(
     message: string,
@@ -45,6 +46,7 @@ export class TranslatorAiError extends Error {
       byokQuotaExhausted?: boolean;
       byokInvalidKey?: boolean;
       insufficientCredits?: boolean;
+      serviceUnavailable?: boolean;
     }
   ) {
     super(message);
@@ -54,6 +56,7 @@ export class TranslatorAiError extends Error {
     this.byokQuotaExhausted = flags?.byokQuotaExhausted;
     this.byokInvalidKey = flags?.byokInvalidKey;
     this.insufficientCredits = flags?.insufficientCredits;
+    this.serviceUnavailable = flags?.serviceUnavailable;
   }
 }
 
@@ -87,16 +90,16 @@ async function resolveTranslatorAuthMode(paidWithCredits?: boolean): Promise<{
   }
 
   const byokKey = getStoredByokKey();
+  const quota = getByokQuotaStatus('translate_ai');
   if (!byokKey) {
     throw new TranslatorAiError(
-      'เชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้งานโหมด AI เจาะลึก',
+      `เชื่อมคีย์ฟรี BYOK (${quota.limit} ครั้ง/${quota.perCycleUnitThai}) หรือใช้ 1 เครดิตในแอปเพื่อใช้งานโหมด AI เจาะลึก`,
       { byokRequired: true }
     );
   }
-  const quota = getByokQuotaStatus('translate_ai');
   if (!quota.canUseFree) {
     throw new TranslatorAiError(
-      `ใช้สิทธิ์ AI เจาะลึกครบ ${quota.limit}/${quota.limit} ครั้งของวันนี้แล้ว สามารถใช้ 1 เครดิตทำต่อหรือสลับใช้โหมดแปลพื้นฐานฟรีไม่อั้น`,
+      `ใช้สิทธิ์ AI เจาะลึกครบ ${quota.limit}/${quota.limit} ครั้ง${quota.currentCycleNounThai}แล้ว (รีเฟรช${quota.cadenceLabelThai} · รอบถัดไป ${quota.nextResetLabelThai}) สามารถใช้ 1 เครดิตทำต่อหรือสลับใช้โหมดแปลพื้นฐานฟรีไม่อั้น`,
       { byokQuotaExhausted: true }
     );
   }
@@ -186,6 +189,7 @@ export async function translateDeepAi(params: {
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
         insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
+        serviceUnavailable: Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504),
       }
     );
   }
@@ -232,6 +236,7 @@ export async function polishSentenceAi(params: {
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
         insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
+        serviceUnavailable: Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504),
       }
     );
   }
@@ -277,6 +282,7 @@ export async function translateImageAi(params: {
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
         insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
+        serviceUnavailable: Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504),
       }
     );
   }
@@ -320,6 +326,7 @@ export async function transcribeVoiceAi(params: {
         byokQuotaExhausted: Boolean(data.byokQuotaExhausted || (!authMode.paidWithCredits && res.status === 429)),
         byokInvalidKey: Boolean(data.byokInvalidKey),
         insufficientCredits: Boolean(data.insufficientCredits || res.status === 402),
+        serviceUnavailable: Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504),
       }
     );
   }

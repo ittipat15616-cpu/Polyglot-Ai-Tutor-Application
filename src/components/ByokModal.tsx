@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { showPrompt } from './AppDialogProvider';
+import { YouTubeSnipNotice } from './snip/YouTubeSnipNotice';
 import { 
   Key, 
   CheckCircle2, 
@@ -26,6 +27,7 @@ import {
   FileSignature,
   Clock,
   Music,
+  Film,
   Captions,
   Lock,
   LogIn,
@@ -46,7 +48,8 @@ import {
   getByokDailyUsage,
   BYOK_DAILY_LIMITS,
   ByokDailyUsage,
-  getResetTimeLabelThai
+  getByokRefreshIntervalDays,
+  getByokCycleInfo,
 } from '../services/byokService';
 import { openLoginModal } from '../services/authHeaders';
 import { UserSubscriptionState, TIER_CONFIGS, isAdminEmail, isSuperAdminEmail } from '../types/subscription';
@@ -128,6 +131,8 @@ export const ByokModal: React.FC<ByokModalProps> = ({
   const hasLifetimeByok = Boolean(subState?.lifetimeByokUnlimited);
   const isRegularAdmin = isAdminEmail(auth.currentUser?.email) && !isSuperAdminEmail(auth.currentUser?.email);
   const currentRates = getByokCallRates(currentTier, isRegularAdmin, hasLifetimeByok);
+  const refreshIntervalDays = getByokRefreshIntervalDays(currentTier, isRegularAdmin, hasLifetimeByok);
+  const cycleInfo = getByokCycleInfo(refreshIntervalDays);
   const activeTierName = hasLifetimeByok
     ? `${TIER_CONFIGS[currentTier]?.name || currentTier} + BYOK ตลอดชีพ`
     : TIER_CONFIGS[currentTier]?.name || currentTier;
@@ -353,7 +358,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                     </div>
                     {!isSignedIn ? (
                       <div className="text-xs text-rose-700 mt-1">
-                        ทุกฟีเจอร์ที่ใช้งาน AI และโหมด BYOK จำเป็นต้องเข้าสู่ระบบด้วยบัญชี Google ก่อน เพื่อความปลอดภัยและนับสิทธิ์การใช้งานประจำวันได้อย่างถูกต้อง
+                        ทุกฟีเจอร์ที่ใช้งาน AI และโหมด BYOK จำเป็นต้องเข้าสู่ระบบด้วยบัญชี Google ก่อน เพื่อความปลอดภัยและนับสิทธิ์การใช้งานตามรอบแพ็กเกจได้อย่างถูกต้อง
                       </div>
                     ) : activeKey ? (
                       <div className="text-xs text-slate-500 font-mono mt-0.5">
@@ -427,7 +432,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                 <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-2xl flex items-center justify-between gap-2.5 text-xs text-amber-900">
                   <div className="flex items-center gap-2.5">
                     <Lock size={16} className="text-amber-600 shrink-0" />
-                    <span>กรุณาเข้าสู่ระบบด้วยบัญชี Google เพื่อปลดล็อกการใส่ API Key และซิงค์สิทธิ์ฟรีรายวันของคุณ</span>
+                    <span>กรุณาเข้าสู่ระบบด้วยบัญชี Google เพื่อปลดล็อกการใส่ API Key และซิงค์สิทธิ์ฟรี BYOK ตามแพ็กเกจของคุณ</span>
                   </div>
                 </div>
               )}
@@ -445,7 +450,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">3 ขั้นตอนง่ายๆ ขอรับคีย์ฟรี (ใช้เวลา 1 นาที)</h3>
-                    <p className="text-[11px] text-slate-500">ใช้ได้ทุกแพ็กเกจรวมถึง Free Plan — คอลเสียงและวิดีโอคอลกับ AI ฟรีไม่อั้น (0 เครดิต)</p>
+                    <p className="text-[11px] text-slate-500">ใช้ได้ทุกแพ็กเกจรวมถึง Free Plan — ลดค่าเครดิตคอลสดและรับโควตา AI ฟรีตามรอบแพ็กเกจ</p>
                   </div>
                 </div>
                 <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-100/90 px-2.5 py-0.5 rounded-full w-fit">
@@ -554,6 +559,8 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                   allowFullScreen
                 />
               </div>
+
+              <YouTubeSnipNotice />
 
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between text-[11px] text-slate-500 pt-0.5 gap-1">
                 <span>💡 เมื่อได้คีย์แล้ว กดย้อนกลับมาวางในช่องด้านล่างนี้ได้เลยครับ</span>
@@ -741,7 +748,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
               <div className="space-y-0.5">
                 <div className="font-bold text-amber-900">ทำครั้งเดียวใช้ได้ตลอดไป ประหยัดเครดิตได้ทุกแพ็กเกจ:</div>
                 <div className="text-slate-600 leading-relaxed">
-                  API Key นี้จะผูกกับบัญชีของคุณตลอดไป ช่วยลดค่าเครดิตคอลเสียง & วิดีโอคอลสดทุกโหมดตามระดับแพ็กเกจ (<strong>Plus 199฿, แพ็กเกจ BYOK ตลอดชีพ 1,590฿ / ครบชุด 2,590฿ และช่วงทดลอง 1 เดือน คอลฟรีไม่อั้น 0 เครดิต</strong>) สรุปความจำหลังคอลติวเตอร์ฟรี พร้อมโควตาฟรีประจำวันสำหรับ <strong>แปลภาษา AI เจาะลึก ({BYOK_DAILY_LIMITS.translate_ai} ครั้ง/วัน · แปลพื้นฐานฟรีไม่อั้น)</strong>, <strong>สอบศัพท์ ({BYOK_DAILY_LIMITS.vocab_exam} ครั้ง/วัน)</strong>, <strong>วิเคราะห์เสียงฝึกพูดตามประโยค ({BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง/วัน)</strong>, <strong>ตรวจข้อสอบ AI ({BYOK_DAILY_LIMITS.mock_test} ครั้ง/วัน · Reading/Listening ฟรีไม่จำกัด)</strong>, <strong>แปลเพลงใหม่คาราโอเกะ ({BYOK_DAILY_LIMITS.karaoke_translate} เพลง/วัน)</strong>, <strong>อธิบายคำศัพท์ในเพลงด้วย AI ({BYOK_DAILY_LIMITS.karaoke_explain} คำ/วัน)</strong>, <strong>วิเคราะห์บทความส่วนตัว ({BYOK_DAILY_LIMITS.reading_analyze} บทความ/วัน)</strong>, <strong>Roleplay สร้างด่านเอง ({BYOK_DAILY_LIMITS.roleplay_custom} ด่าน/วัน) & สรุปคะแนน AI ({BYOK_DAILY_LIMITS.roleplay_report} ครั้ง/วัน)</strong> และ <strong>ใส่ซับวิดีโอ AI ({BYOK_DAILY_LIMITS.video_subtitle} คลิป/วัน ≤5 นาที)</strong>
+                  API Key นี้จะผูกกับบัญชีของคุณตลอดไป ช่วยลดค่าเครดิตคอลเสียง & วิดีโอคอลสดทุกโหมดตามระดับแพ็กเกจ (<strong>Plus 199฿, แพ็กเกจ BYOK ตลอดชีพ 1,590฿ / ครบชุด 2,590฿ และช่วงทดลอง 1 เดือน คอลฟรีไม่อั้น 0 เครดิต</strong>) พร้อมโควตาฟรีตามรอบรีเฟรชของแพ็กเกจ (<strong>Free ทุก 5 วัน · Starter 69฿ ทุก 3 วัน · Basic 129฿ ทุก 2 วัน · ทดลอง/Plus/BYOK ตลอดชีพ ทุกวัน</strong> — อัปเกรดแพ็กเกจปุ๊บ รีเฟรชสิทธิ์เต็มใหม่ทันที!)
                 </div>
               </div>
             </div>
@@ -753,9 +760,9 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                   <Zap size={16} className="text-amber-500" />
                   สิทธิประโยชน์สำหรับผู้เชื่อมต่อ BYOK (อ้างอิงตามแพ็กเกจ)
                 </h3>
-                <span className="text-[11px] text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
-                  รีเซ็ตโควตาทุกวัน {getResetTimeLabelThai()}
-                </span>
+                <div className="text-xs text-emerald-800 font-semibold tabular-nums">
+                  รีเฟรช{cycleInfo.cadenceLabelThai} · รอบถัดไป {cycleInfo.nextResetLabelThai}
+                </div>
               </div>
 
               <div className="p-4 rounded-2xl border-2 border-emerald-300 bg-gradient-to-br from-emerald-50 via-teal-50/70 to-white space-y-3 shadow-xs">
@@ -771,27 +778,31 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                   </span>
                 </div>
 
-                {/* Tier-Based BYOK Live Call & Upload Comparison Strip */}
+                {/* Tier-Based BYOK Live Call, Upload & Quota Refresh Cadence Strip */}
                 <div id="tutorial-byok-rates" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                   <div className={`p-2.5 rounded-xl border ${currentTier === 'FREE' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
                     <div className="font-bold text-slate-800">Free Plan (฿0)</div>
                     <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 2 นาที</div>
                     <div className="text-slate-500">ส่งรูป/ไฟล์ 1 เครดิต/ครั้ง</div>
+                    <div className="text-amber-700 font-semibold mt-1 pt-1 border-t border-slate-100">โควตา BYOK รีเฟรชทุก 5 วัน</div>
                   </div>
                   <div className={`p-2.5 rounded-xl border ${currentTier === 'STARTER' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
                     <div className="font-bold text-slate-800">Starter (฿69)</div>
                     <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 3 นาที</div>
                     <div className="text-slate-500">ส่งรูป/ไฟล์ครบ 3 ครั้งหัก 1 เครดิต</div>
+                    <div className="text-blue-700 font-semibold mt-1 pt-1 border-t border-slate-100">โควตา BYOK รีเฟรชทุก 3 วัน</div>
                   </div>
                   <div className={`p-2.5 rounded-xl border ${currentTier === 'BASIC' && !isRegularAdmin && !hasLifetimeByok ? 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-300' : 'bg-white/90 border-slate-200'}`}>
                     <div className="font-bold text-slate-800">Basic (฿129)</div>
                     <div className="text-indigo-700 font-extrabold mt-0.5">คอล 1 เครดิต / 5 นาที</div>
                     <div className="text-emerald-700 font-semibold">ส่งรูป/ไฟล์ฟรี (0 เครดิต)</div>
+                    <div className="text-emerald-700 font-semibold mt-1 pt-1 border-t border-slate-100">โควตา BYOK รีเฟรชทุก 2 วัน</div>
                   </div>
                   <div className={`p-2.5 rounded-xl border ${(hasLifetimeByok || currentTier === 'PLUS' || currentTier === 'TESTING' || currentTier === 'ULTRA' || isRegularAdmin) ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300' : 'bg-white/90 border-slate-200'}`}>
                     <div className="font-bold text-emerald-900">Plus / BYOK ตลอดชีพ / ทดลอง</div>
                     <div className="text-emerald-700 font-extrabold mt-0.5">คอลฟรีไม่อั้น (0 เครดิต)</div>
                     <div className="text-emerald-700 font-semibold">ส่งรูป/ไฟล์ฟรี (0 เครดิต)</div>
+                    <div className="text-emerald-800 font-bold mt-1 pt-1 border-t border-emerald-200/70">โควตา BYOK รีเฟรชทุกวัน</div>
                   </div>
                 </div>
 
@@ -802,7 +813,7 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <PhoneCall size={14} className="shrink-0" />
                         <span>คอลเสียง & วิดีโอคอล AI (แพ็กของคุณ)</span>
                       </div>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${currentRates.isCallUnlimited ? 'text-emerald-700 bg-emerald-50' : 'text-indigo-700 bg-indigo-50'}`}>
+                      <span className={`text-[11px] font-bold ${currentRates.isCallUnlimited ? 'text-emerald-700' : 'text-indigo-700'}`}>
                         {currentRates.isCallUnlimited ? 'ไม่อั้น' : activeTierName}
                       </span>
                     </div>
@@ -821,14 +832,14 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <FileSignature size={14} className="shrink-0" />
                         <span>ตรวจสอบคำศัพท์ (Vocab)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-blue-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.vocab_exam - dailyUsage.vocab_exam)}/${BYOK_DAILY_LIMITS.vocab_exam} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.vocab_exam - dailyUsage.vocab_exam)}/${BYOK_DAILY_LIMITS.vocab_exam} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.vocab_exam} ครั้ง / วัน</div>
-                    <div className="text-[11px] text-slate-500">ครบสิทธิ์ใช้ต่อด้วย 1 เครดิต/ครั้ง</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.vocab_exam} ครั้ง / {cycleInfo.perCycleUnitThai}</div>
+                    <div className="text-[11px] text-slate-500">ครบสิทธิ์ใช้ต่อด้วย 1 เครดิต/ครั้ง · รีเฟรช{cycleInfo.cadenceLabelThai}</div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
@@ -837,13 +848,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Clock size={14} className="shrink-0" />
                         <span>ตรวจข้อสอบจำลองสอบ</span>
                       </div>
-                      <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-purple-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.mock_test - dailyUsage.mock_test)}/${BYOK_DAILY_LIMITS.mock_test} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.mock_test - dailyUsage.mock_test)}/${BYOK_DAILY_LIMITS.mock_test} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.mock_test} ครั้ง / วัน</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.mock_test} ครั้ง / {cycleInfo.perCycleUnitThai}</div>
                     <div className="text-[11px] text-slate-500">ครอบคลุม HSK & IELTS (ครบสิทธิ์ใช้ 3 เครดิต)</div>
                   </div>
 
@@ -853,14 +864,46 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Music size={14} className="shrink-0" />
                         <span>คาราโอเกะ แปลเพลงใหม่</span>
                       </div>
-                      <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-rose-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.karaoke_translate - dailyUsage.karaoke_translate)}/${BYOK_DAILY_LIMITS.karaoke_translate} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.karaoke_translate - dailyUsage.karaoke_translate)}/${BYOK_DAILY_LIMITS.karaoke_translate} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.karaoke_translate} เพลงใหม่ / วัน</div>
-                    <div className="text-[11px] text-slate-500">คลัง 100 เพลง & เพลงชุมชนฟรีไม่อั้นทุกคน</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.karaoke_translate} เพลงใหม่ / {cycleInfo.perCycleUnitThai}</div>
+                    <div className="text-[11px] text-slate-500">เฉพาะเพลงที่มีแคชคำแปลแล้วฟรีไม่อั้น · เพลงที่ยังไม่เคยแปลใช้โควต้า BYOK หรือ 2 เครดิต</div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5 text-sky-700 font-bold text-xs">
+                        <Film size={14} className="shrink-0" />
+                        <span>โรงหนังภาษา แปลซับ (ชุดละ ≤60 บรรทัด)</span>
+                      </div>
+                      <span className="text-[11px] font-bold text-sky-700 tabular-nums">
+                        {isSignedIn
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.cinema_translate - (dailyUsage.cinema_translate || 0))}/${BYOK_DAILY_LIMITS.cinema_translate} ${cycleInfo.currentCycleNounThai}`
+                          : 'ต้องเข้าสู่ระบบ'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.cinema_translate} ชุดซับ / {cycleInfo.perCycleUnitThai} (~300 บรรทัด)</div>
+                    <div className="text-[11px] text-slate-500">ซับที่มีแคชแล้วดูฟรี 0 เครดิต · ซับใหม่ 1 เครดิต/ชุด (≤60 บรรทัด) · MP4 ถอดเสียง 5 เครดิต/5 นาที</div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5 text-indigo-700 font-bold text-xs">
+                        <Film size={14} className="shrink-0" />
+                        <span>โรงหนังภาษา สรุปเนื้อหาคลิปไว้คุยกับ AI</span>
+                      </div>
+                      <span className="text-[11px] font-bold text-indigo-700 tabular-nums">
+                        {isSignedIn
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.cinema_summary - (dailyUsage.cinema_summary || 0))}/${BYOK_DAILY_LIMITS.cinema_summary} ${cycleInfo.currentCycleNounThai}`
+                          : 'ต้องเข้าสู่ระบบ'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.cinema_summary} คลิป / {cycleInfo.perCycleUnitThai}</div>
+                    <div className="text-[11px] text-slate-500">สรุปทั้งคลิปครั้งเดียวแล้วแคชไว้ใช้คุยกับ AI ซ้ำฟรี 0 เครดิต (ครบสิทธิ์ใช้ 1 เครดิต)</div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
@@ -869,14 +912,14 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <BookOpen size={14} className="shrink-0" />
                         <span>วิเคราะห์บทความส่วนตัว (AI)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-amber-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.reading_analyze - (dailyUsage.reading_analyze || 0))}/${BYOK_DAILY_LIMITS.reading_analyze} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.reading_analyze - (dailyUsage.reading_analyze || 0))}/${BYOK_DAILY_LIMITS.reading_analyze} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.reading_analyze} บทความ / วัน</div>
-                    <div className="text-[11px] text-slate-500">วางบทความเองให้ AI แปล & สร้างคำถาม (คลังเรื่องสั้นฟรีไม่อั้น)</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.reading_analyze} บทความ / {cycleInfo.perCycleUnitThai}</div>
+                    <div className="text-[11px] text-slate-500">วางบทความเองให้ AI แปล & สร้างคำถาม (สำหรับสมาชิก)</div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
@@ -885,13 +928,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Captions size={14} className="shrink-0" />
                         <span>ใส่ซับวิดีโอด้วย AI</span>
                       </div>
-                      <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-teal-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.video_subtitle - (dailyUsage.video_subtitle || 0))}/${BYOK_DAILY_LIMITS.video_subtitle} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.video_subtitle - (dailyUsage.video_subtitle || 0))}/${BYOK_DAILY_LIMITS.video_subtitle} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.video_subtitle} คลิป / วัน (≤5 นาที)</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.video_subtitle} คลิป / {cycleInfo.perCycleUnitThai} (≤5 นาที)</div>
                     <div className="text-[11px] text-slate-500">
                       เกิน 5 นาที หรือครบสิทธิ์ ใช้ 5 เครดิต หรือโหมดฟรีบนเครื่อง (0 เครดิต)
                     </div>
@@ -903,13 +946,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Sparkles size={14} className="shrink-0" />
                         <span>อธิบายคำศัพท์ในเพลง (AI)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-pink-700 bg-pink-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-pink-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.karaoke_explain - (dailyUsage.karaoke_explain || 0))}/${BYOK_DAILY_LIMITS.karaoke_explain} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.karaoke_explain - (dailyUsage.karaoke_explain || 0))}/${BYOK_DAILY_LIMITS.karaoke_explain} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.karaoke_explain} คำ / วัน</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.karaoke_explain} คำ / {cycleInfo.perCycleUnitThai}</div>
                     <div className="text-[11px] text-slate-500">พจนานุกรมในระบบฟรีไม่อั้น · AI เจาะลึกครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง</div>
                   </div>
 
@@ -917,18 +960,18 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1.5 text-violet-700 font-bold text-xs">
                         <Zap size={14} className="shrink-0" />
-                        <span>Roleplay สร้างด่าน & สรุปคะแนน AI</span>
+                        <span>สร้างด่าน Roleplay & สรุปบทเรียนหลังคอล</span>
                       </div>
-                      <span className="text-[10px] font-bold text-violet-700 bg-violet-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-violet-700 tabular-nums">
                         {isSignedIn
                           ? `ด่าน ${Math.max(0, BYOK_DAILY_LIMITS.roleplay_custom - (dailyUsage.roleplay_custom || 0))}/${BYOK_DAILY_LIMITS.roleplay_custom} • สรุป ${Math.max(0, BYOK_DAILY_LIMITS.roleplay_report - (dailyUsage.roleplay_report || 0))}/${BYOK_DAILY_LIMITS.roleplay_report}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">
-                      สร้างด่าน {BYOK_DAILY_LIMITS.roleplay_custom} • สรุปคะแนน {BYOK_DAILY_LIMITS.roleplay_report} / วัน
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">
+                      สร้างด่าน {BYOK_DAILY_LIMITS.roleplay_custom} • สรุปหลังคอล {BYOK_DAILY_LIMITS.roleplay_report} / {cycleInfo.perCycleUnitThai}
                     </div>
-                    <div className="text-[11px] text-slate-500">สรุปผลตามภารกิจฟรีไม่อั้น · สรุปวิเคราะห์ AI ครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง</div>
+                    <div className="text-[11px] text-slate-500">ใช้ร่วมกันทุกโหมดสรุปหลังคอล (1-1 / Duo / ห้องเรียน AI / ห้องเรียนกลุ่ม) · ครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง</div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
@@ -937,13 +980,13 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Sparkles size={14} className="shrink-0" />
                         <span>วิเคราะห์เสียงฝึกพูดตามประโยค (Shadowing AI)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-cyan-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.shadowing_analyze - (dailyUsage.shadowing_analyze || 0))}/${BYOK_DAILY_LIMITS.shadowing_analyze} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.shadowing_analyze - (dailyUsage.shadowing_analyze || 0))}/${BYOK_DAILY_LIMITS.shadowing_analyze} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง / วัน</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง / {cycleInfo.perCycleUnitThai}</div>
                     <div className="text-[11px] text-slate-500">อัดเสียงฟังเทียบเองฟรีไม่อั้น · ตรวจเสียง AI ครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง</div>
                   </div>
 
@@ -953,23 +996,41 @@ export const ByokModal: React.FC<ByokModalProps> = ({
                         <Languages size={14} className="shrink-0" />
                         <span>แปลภาษา AI เจาะลึก (Smart Translator)</span>
                       </div>
-                      <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-indigo-700 tabular-nums">
                         {isSignedIn
-                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.translate_ai - (dailyUsage.translate_ai || 0))}/${BYOK_DAILY_LIMITS.translate_ai} วันนี้`
+                          ? `เหลือ ${Math.max(0, BYOK_DAILY_LIMITS.translate_ai - (dailyUsage.translate_ai || 0))}/${BYOK_DAILY_LIMITS.translate_ai} ${cycleInfo.currentCycleNounThai}`
                           : 'ต้องเข้าสู่ระบบ'}
                       </span>
                     </div>
-                    <div className="text-sm font-black text-emerald-700">ฟรี {BYOK_DAILY_LIMITS.translate_ai} ครั้ง / วัน</div>
-                    <div className="text-[11px] text-slate-500">แปลพื้นฐานฟรีไม่อั้น · แปล AI/เกลาประโยค/แปลรูปภาพครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง</div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">ฟรี {BYOK_DAILY_LIMITS.translate_ai} ครั้ง / {cycleInfo.perCycleUnitThai}</div>
+                    <div className="text-[11px] text-slate-500">แปลพื้นฐานฟรีไม่อั้น · แปล AI/แปลรูปภาพครบสิทธิ์หรือไม่มีคีย์ใช้ 1 เครดิต/ครั้ง (เกลาประโยคเฉพาะสมาชิก)</div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white/95 border border-emerald-200/80 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5 text-amber-700 font-bold text-xs">
+                        <Sparkles size={14} className="shrink-0" />
+                        <span>AI ห้องกิจกรรมกลุ่ม (ชุมชน)</span>
+                      </div>
+                      <span className="text-[11px] font-bold text-amber-700 tabular-nums">
+                        {isSignedIn
+                          ? `อาจารย์/ประเมิน ${Math.max(0, BYOK_DAILY_LIMITS.community_room_ai - (dailyUsage.community_room_ai || 0))}/${BYOK_DAILY_LIMITS.community_room_ai} • โจทย์หักมุม ${Math.max(0, BYOK_DAILY_LIMITS.community_plot_twist - (dailyUsage.community_plot_twist || 0))}/${BYOK_DAILY_LIMITS.community_plot_twist}`
+                          : 'ต้องเข้าสู่ระบบ'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-black text-emerald-700 tabular-nums">
+                      อาจารย์/ประเมิน {BYOK_DAILY_LIMITS.community_room_ai} • โจทย์หักมุม {BYOK_DAILY_LIMITS.community_plot_twist} / {cycleInfo.perCycleUnitThai}
+                    </div>
+                    <div className="text-[11px] text-slate-500">ครบสิทธิ์หรือไม่มีคีย์: โจทย์หักมุม 1 เครดิต · อาจารย์ AI แชทกลุ่ม / ประเมิน Roleplay 2 เครดิต (หักผู้กดปุ่ม)</div>
                   </div>
                 </div>
 
                 <div className="text-[11px] text-emerald-800 leading-relaxed space-y-1">
                   <p>
-                    *เมื่อใช้โควตาฟรี BYOK ระบบจะเลือกใช้โมเดลตระกูล Flash ที่รองรับ Google Free Tier อัตโนมัติ และหากใช้ครบสิทธิ์รายวันหรือคีย์ติดขีดจำกัด (429) สามารถกดใช้เครดิตในแอปทำต่อได้ทันที
+                    *โควตา BYOK นับตามรอบปฏิทินคงที่ (รีเซ็ตพร้อมกันเวลา 15:00 น. ตามรอบแพ็กเกจ: Free ทุก 5 วัน • Starter ทุก 3 วัน • Basic ทุก 2 วัน • ทดลอง/Plus/BYOK ตลอดชีพ ทุกวัน) และเมื่ออัปเกรดแพ็กเกจสิทธิ์จะรีเฟรชเต็มใหม่ทันที
                   </p>
                   <p className="text-slate-600">
-                    *หมายเหตุ: ฟีเจอร์นอกเหนือจากโควตาฟรีรายวัน หรือคลิปใส่ซับที่ยาวเกิน 5 นาที จะใช้เซิร์ฟเวอร์แบบเสียเงินของระบบและเครดิตในแอปตามปกติ
+                    *หมายเหตุ: ผู้ที่ซื้อเฉพาะแพ็กปลดล็อกทุกหน้าตลอดชีพ (1,390฿) โดยไม่ได้สมัครรายเดือน/รายปีหรือ BYOK ตลอดชีพ จะนับรอบรีเฟรช BYOK แบบ Free Plan (ทุก 5 วัน)
                   </p>
                 </div>
               </div>

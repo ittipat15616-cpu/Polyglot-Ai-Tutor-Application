@@ -345,6 +345,8 @@ export default function SubtitlePreviewModal({
         authRequired?: boolean;
         byokInvalidKey?: boolean;
         byokQuotaExhausted?: boolean;
+        serviceUnavailable?: boolean;
+        timedOut?: boolean;
         usedByok?: boolean;
         subscription?: any;
         byokUsage?: any;
@@ -369,6 +371,10 @@ export default function SubtitlePreviewModal({
         if (data.authRequired || (response.status === 401 && !data.byokInvalidKey)) {
           setNeedsLoginError(true);
           throw new Error(data.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ Gemini AI ครับ');
+        }
+        if (useByokNow && (response.status === 503 || response.status === 504 || data.serviceUnavailable || data.timedOut)) {
+          setFallbackModal({ open: true, reason: 'byok_google_503' });
+          return;
         }
         if (useByokNow && (response.status === 429 || data.byokQuotaExhausted || data.byokInvalidKey)) {
           setFallbackModal({ open: true, reason: 'byok_google_429' });
@@ -414,7 +420,7 @@ export default function SubtitlePreviewModal({
         const aiCount = generated.filter((c) => c.speaker === 'AI').length;
         setGenSummary(
           useByokNow
-            ? `สร้างซับด้วย Gemini AI สำเร็จ (สิทธิ์ฟรี BYOK · เหลือ ${updatedByokQuota.remaining}/${updatedByokQuota.limit} คลิปวันนี้) · You: ${youCount} ประโยค · AI: ${aiCount} ประโยค`
+            ? `สร้างซับด้วย Gemini AI สำเร็จ (สิทธิ์ฟรี BYOK · เหลือ ${updatedByokQuota.remaining}/${updatedByokQuota.limit} คลิป${updatedByokQuota.currentCycleNounThai}) · You: ${youCount} ประโยค · AI: ${aiCount} ประโยค`
             : `สร้างซับด้วย Gemini AI สำเร็จ (หัก ${SUBTITLE_CREDIT_COST} เครดิต) · You: ${youCount} ประโยค · AI: ${aiCount} ประโยค`
         );
       }
@@ -803,11 +809,11 @@ export default function SubtitlePreviewModal({
               </>
             ) : canUseByokFree ? (
               <>
-                🔑 <strong className="text-emerald-800">สิทธิ์ฟรี BYOK (0 เครดิต · คลิปไม่เกิน 5 นาที):</strong> ใช้ API Key ส่วนตัวของคุณได้ฟรีวันละ 1 คลิป (รีเซ็ต {getResetTimeLabelThai()}) หักสิทธิ์เฉพาะเมื่อสร้างซับสำเร็จเท่านั้น
+                🔑 <strong className="text-emerald-800">สิทธิ์ฟรี BYOK (0 เครดิต · คลิปไม่เกิน 5 นาที):</strong> ใช้ API Key ส่วนตัวของคุณได้ฟรี 1 คลิป / {byokQuota.perCycleUnitThai} (รีเฟรช{byokQuota.cadenceLabelThai} · รอบถัดไป {byokQuota.nextResetLabelThai}) หักสิทธิ์เฉพาะเมื่อสร้างซับสำเร็จเท่านั้น
               </>
             ) : byokQuota.hasKey && !byokQuota.canUseFree && isWithinByokDuration ? (
               <>
-                ⚡ <strong className="text-indigo-800">ใช้สิทธิ์ฟรี BYOK วันนี้ครบ 1/1 คลิปแล้ว (รีเซ็ต {getResetTimeLabelThai()}):</strong> สามารถกดใช้ <strong>{SUBTITLE_CREDIT_COST} เครดิตในแอป</strong> เพื่อทำต่อ หรือสลับไปใช้โหมดฟรีบนเครื่อง (0 เครดิต) ได้ทันที
+                ⚡ <strong className="text-indigo-800">ใช้สิทธิ์ฟรี BYOK {byokQuota.currentCycleNounThai}ครบ 1/1 คลิปแล้ว (รอบถัดไป {byokQuota.nextResetLabelThai}):</strong> สามารถกดใช้ <strong>{SUBTITLE_CREDIT_COST} เครดิตในแอป</strong> เพื่อทำต่อ หรือสลับไปใช้โหมดฟรีบนเครื่อง (0 เครดิต) ได้ทันที
               </>
             ) : (
               <>
@@ -1175,6 +1181,14 @@ export default function SubtitlePreviewModal({
           setFallbackModal((prev) => ({ ...prev, open: false }));
           handleGenerateSubtitles(true);
         }}
+        onRetryByok={
+          fallbackModal.reason === 'byok_google_503'
+            ? () => {
+                setFallbackModal((prev) => ({ ...prev, open: false }));
+                handleGenerateSubtitles(false);
+              }
+            : undefined
+        }
       />
     </div>
   );

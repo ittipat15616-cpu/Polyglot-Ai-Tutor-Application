@@ -53,6 +53,8 @@ import { soundFx } from '../utils/soundEffects';
 import { auth } from '../firebase';
 import { showConfirm } from './AppDialogProvider';
 import { openTutorialGuide } from '../utils/tutorialContext';
+import { openLegalModal } from './LegalCenterModal';
+import { trackFunnelEvent } from '../services/telemetryService';
 
 interface SubscriptionModalProps {
   isOpen: boolean;
@@ -115,6 +117,7 @@ export default function SubscriptionModal({
       setPaymentItem(null);
       setVerifyResult(null);
       refreshState();
+      trackFunnelEvent('paywall_open');
     }
   }, [isOpen, initialTab]);
 
@@ -570,6 +573,25 @@ export default function SubscriptionModal({
                       </div>
                     </div>
                   )}
+
+                  <div className="mt-4 pt-3 border-t border-slate-100 text-center text-[11px] text-slate-500 leading-relaxed">
+                    การชำระเงินถือว่าคุณรับทราบ{' '}
+                    <button
+                      type="button"
+                      onClick={() => openLegalModal('refund')}
+                      className="text-indigo-600 hover:underline font-semibold"
+                    >
+                      นโยบายการคืนเงิน
+                    </button>{' '}
+                    (ไม่คืนเงินหลังเปิดสิทธิ์ ยกเว้นระบบขัดข้องหรือโอนซ้ำ) และ{' '}
+                    <button
+                      type="button"
+                      onClick={() => openLegalModal('terms')}
+                      className="text-indigo-600 hover:underline font-semibold"
+                    >
+                      ข้อกำหนดการใช้งาน
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -717,7 +739,7 @@ export default function SubscriptionModal({
                           </div>
                         </div>
                         <span className="text-[11px] text-teal-700 font-medium bg-white/70 px-2.5 py-1 rounded-lg border border-teal-100 self-start sm:self-auto">
-                          💡 สิทธิ์คอล AI & ส่งไฟล์โหมด BYOK ฟรีไม่อั้นเหมือนแพ็ก Plus ตลอด 30 วัน (ไม่มีเครดิตฟรีแถม)
+                          💡 สิทธิ์คอล AI, ส่งไฟล์ฟรีไม่อั้น & รีเฟรชโควตา BYOK ทุกวัน เหมือนแพ็ก Plus ตลอด 30 วัน (ไม่มีเครดิตฟรีแถม)
                         </span>
                       </div>
                     )}
@@ -805,8 +827,8 @@ export default function SubscriptionModal({
                             </span>
                           </div>
                           <p className="text-[11px] text-indigo-200/90 mt-0.5">
-                            เรตคอล/วิดีโอคอลโหมด BYOK (ครบทั้ง 4 โหมด): Free 1 cr/2 นาที • Starter 1 cr/3 นาที • Basic 1
-                            cr/5 นาที • Plus / ทดลอง 1 เดือน / BYOK ตลอดชีพ 0 cr (ไม่อั้น)
+                            เรตคอล & รอบรีเฟรชโควตา BYOK: Free 1 cr/2 นาที (ทุก 5 วัน) • Starter 1 cr/3 นาที (ทุก 3 วัน) • Basic 1
+                            cr/5 นาที (ทุก 2 วัน) • Plus / ทดลอง 1 เดือน / BYOK ตลอดชีพ 0 cr ไม่อั้น (ทุกวัน) — อัปเกรดแล้วรีเฟรชเต็มทันที
                           </p>
                         </div>
                       </div>
@@ -1237,7 +1259,7 @@ export default function SubscriptionModal({
                       </div>
                       <div>
                         2. <strong>เงื่อนไขโหมด BYOK (API Key ส่วนตัว):</strong> สิทธิ์ BYOK คอลไม่อั้นตลอดชีพคือการยกเว้นค่าเครดิตฝั่งแอป
-                        (0 เครดิต) ตลอดชีพสำหรับทั้ง 4 โหมดคอลสดและการส่งรูป/ไฟล์ในคอล โดยโควตาและความเร็วของ API Key ขึ้นอยู่กับนโยบายของ
+                        (0 เครดิต) ตลอดชีพสำหรับทั้ง 4 โหมดคอลสด การส่งรูป/ไฟล์ในคอล และรับรอบรีเฟรชโควตา BYOK ทุกวัน (ส่วนแพ็กปลดล็อกทุกหน้าตลอดชีพ ฿1,390 เพียงอย่างเดียวจะนับรอบรีเฟรช BYOK แบบ Free Plan ทุก 5 วัน) ทั้งนี้โควตาและความเร็วของ API Key ขึ้นอยู่กับนโยบายของ
                         Google AI Studio / Google Cloud ที่ผู้ใช้เชื่อมต่ออยู่ในขณะนั้น
                       </div>
                       <div>
@@ -1256,8 +1278,8 @@ export default function SubscriptionModal({
                         ตรวจข้อสอบ 3 เครดิต / ครั้ง | ใส่ซับวิดีโอ AI 5 เครดิต / ครั้ง
                       </p>
                       <p className="text-xs text-emerald-700 font-semibold mt-1.5">
-                        💡 โหมด BYOK ช่วยประหยัดเครดิตคอลสดทุกโหมด: Free 1 cr/2 นาที • Starter 1 cr/3 นาที • Basic 1
-                        cr/5 นาที • Plus / ทดลอง 1 เดือน / BYOK ตลอดชีพ ฟรีไม่อั้น (0 เครดิต)
+                        💡 โหมด BYOK ช่วยประหยัดเครดิตและรับโควตา AI ฟรีตามแพ็กเกจ: Free 1 cr/2 นาที (รีเฟรชทุก 5 วัน) • Starter 1 cr/3 นาที (ทุก 3 วัน) • Basic 1
+                        cr/5 นาที (ทุก 2 วัน) • Plus / ทดลอง 1 เดือน / BYOK ตลอดชีพ ฟรีไม่อั้น (รีเฟรชทุกวัน)
                       </p>
                     </div>
 
@@ -1329,6 +1351,33 @@ export default function SubscriptionModal({
                 )}
               </div>
             )}
+
+            {/* Commercial Transparency & Legal Footer */}
+            <div className="mt-6 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
+              <button
+                type="button"
+                onClick={() => openLegalModal('refund')}
+                className="hover:text-indigo-600 hover:underline font-semibold"
+              >
+                นโยบายการคืนเงิน
+              </button>
+              <span className="text-slate-300">·</span>
+              <button
+                type="button"
+                onClick={() => openLegalModal('terms')}
+                className="hover:text-indigo-600 hover:underline font-semibold"
+              >
+                ข้อกำหนดการใช้งาน
+              </button>
+              <span className="text-slate-300">·</span>
+              <button
+                type="button"
+                onClick={() => openLegalModal('privacy')}
+                className="hover:text-indigo-600 hover:underline font-semibold"
+              >
+                ความเป็นส่วนตัว (PDPA)
+              </button>
+            </div>
           </div>
         </motion.div>
       </div>

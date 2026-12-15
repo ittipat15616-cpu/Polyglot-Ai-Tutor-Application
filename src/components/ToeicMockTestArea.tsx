@@ -5,10 +5,10 @@ import { getFirebaseStorageUrl } from '../utils/firebaseStorage';
 import AnnotationToolbar, { AnnotationState } from './AnnotationToolbar';
 import AnnotatableImage from './AnnotatableImage';
 import { saveMockTestResult } from '../services/userPersistence';
-import { logMistakesBatch } from '../services/mistakeService';
 import { deductCredit } from '../services/subscriptionService';
 import { toeicReadingData } from '../data/toeicReadingData';
 import { toeicListeningData } from '../data/toeicListeningData';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import { showConfirm } from './AppDialogProvider';
 
 interface ToeicMockTestAreaProps {
@@ -121,39 +121,16 @@ export default function ToeicMockTestArea({ examId, mode, onBack }: ToeicMockTes
       title: `จำลองสอบ TOEIC ${isListening ? 'Listening' : 'Reading'} (${testData.name})`,
       lang: 'EN',
       level: 'TOEIC',
-      part: isListening ? 'Listening' : 'Reading',
+      part: `${isListening ? 'Listening' : 'Reading'} · ดิบ ${correctCount}/100`,
       score: scaledScore,
       maxScore: 495,
-      isPass: scaledScore >= 250, // Arbitrary pass mark
-      aiFeedback: `คะแนนดิบ: ${correctCount}/100\nคะแนนสเกลโดยประมาณ: ${scaledScore}/495`,
-      strengths: [],
-      weaknesses: [],
-      resultsBreakdown: detailedResults,
+      isPass: scaledScore >= 250,
+      hasAiWriting: false,
+      partScores: isListening
+        ? { listening: { score: correctCount, max: 100 } }
+        : { reading: { score: correctCount, max: 100 } },
       createdAt: Date.now()
     });
-
-    // Auto-capture wrong attempted TOEIC items into Smart Mistake Notebook
-    const wrongToeic = (
-      Object.entries(detailedResults) as Array<
-        [string, { userAnswer?: string; correctAnswer?: string; isCorrect?: boolean }]
-      >
-    )
-      .filter(([, d]) => !d.isCorrect && (d.userAnswer || '').trim() !== '')
-      .slice(0, 35)
-      .map(([qNum, d]) => ({
-        lang: 'EN' as const,
-        source: 'mock_test' as const,
-        sourceLabel: `TOEIC ${isListening ? 'Listening' : 'Reading'} (${testData.name})`,
-        prompt: `TOEIC ${isListening ? 'Listening' : 'Reading'} (${testData.name}) • ข้อที่ ${qNum}`,
-        options: ['A', 'B', 'C', 'D'],
-        userWrongAnswer: d.userAnswer || '',
-        correctAnswer: d.correctAnswer || '',
-        explanationTh: `เฉลยข้อที่ ${qNum} ในชุด ${testData.name} คือตัวเลือก ${d.correctAnswer || ''}`,
-      }));
-
-    if (wrongToeic.length > 0) {
-      logMistakesBatch(wrongToeic).catch(() => {});
-    }
 
     setIsSubmitting(false);
   };
@@ -287,14 +264,17 @@ export default function ToeicMockTestArea({ examId, mode, onBack }: ToeicMockTes
             </button>
           </div>
         ) : isFullscreen ? (
-          <button
-            onClick={() => setIsFullscreen(false)}
-            className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold border border-rose-200 shadow-xs transition-colors flex items-center gap-1.5 shrink-0"
-            title="ออกเต็มจอ"
-          >
-            <X size={16} />
-            <span>ออกเต็มจอ</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <FullscreenSnipButton variant="light" />
+            <button
+              onClick={() => setIsFullscreen(false)}
+              className="bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold border border-rose-200 shadow-xs transition-colors flex items-center gap-1.5 shrink-0"
+              title="ออกเต็มจอ"
+            >
+              <X size={16} />
+              <span>ออกเต็มจอ</span>
+            </button>
+          </div>
         ) : (
           <button
             onClick={() => setIsFullscreen(true)}

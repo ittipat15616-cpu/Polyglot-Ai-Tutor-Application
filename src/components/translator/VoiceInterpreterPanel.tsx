@@ -220,6 +220,12 @@ export const VoiceInterpreterPanel: React.FC<VoiceInterpreterPanelProps> = ({
             try {
               await runTranscribeWithMode(false);
             } catch (err: any) {
+              if (err instanceof TranslatorAiError && err.serviceUnavailable) {
+                setPendingAudioJob({ speaker, audioBase64: base64, mimeType, lang: spokenLang });
+                setCreditModalReason('byok_google_503');
+                setProcessingSide(null);
+                return;
+              }
               if (err instanceof TranslatorAiError && (err.byokQuotaExhausted || err.byokInvalidKey || err.byokRequired)) {
                 setPendingAudioJob({ speaker, audioBase64: base64, mimeType, lang: spokenLang });
                 setCreditModalReason('byok_google_429');
@@ -691,6 +697,39 @@ export const VoiceInterpreterPanel: React.FC<VoiceInterpreterPanelProps> = ({
             await translateSpokenTurn(job.speaker, transcript);
           } catch (err: any) {
             onNotify(err?.message || 'ไม่สามารถถอดเสียงพูดได้');
+            setProcessingSide(null);
+          }
+        }}
+        onRetryByok={async () => {
+          const job = pendingAudioJob;
+          setCreditModalReason(null);
+          if (!job) return;
+          setProcessingSide(job.speaker);
+          try {
+            const { transcript } = await transcribeVoiceAi({
+              audioBase64: job.audioBase64,
+              mimeType: job.mimeType,
+              lang: job.lang,
+              paidWithCredits: false,
+            });
+            setPendingAudioJob(null);
+            if (!transcript) {
+              onNotify('ไม่ได้ยินเสียงพูดชัดเจน กรุณากดปุ่มไมค์แล้วลองพูดใหม่อีกครั้ง');
+              setProcessingSide(null);
+              return;
+            }
+            await translateSpokenTurn(job.speaker, transcript);
+          } catch (err: any) {
+            if (err instanceof TranslatorAiError && err.serviceUnavailable) {
+              setPendingAudioJob(job);
+              setCreditModalReason('byok_google_503');
+            } else if (err instanceof TranslatorAiError && (err.byokQuotaExhausted || err.byokInvalidKey)) {
+              setPendingAudioJob(job);
+              setCreditModalReason('byok_google_429');
+            } else {
+              setPendingAudioJob(null);
+              onNotify(err?.message || 'ไม่สามารถถอดเสียงพูดได้');
+            }
             setProcessingSide(null);
           }
         }}

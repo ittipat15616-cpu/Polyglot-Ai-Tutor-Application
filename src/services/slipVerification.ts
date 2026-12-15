@@ -2,6 +2,7 @@ import jsQR from 'jsqr';
 import { auth } from '../firebase';
 import { getFirebaseAuthHeaders } from './authHeaders';
 import { applyServerSubscriptionSnapshot } from './subscriptionService';
+import { applyServerByokUsageSnapshot, type ByokCycleInfo, type ByokDailyUsage } from './byokService';
 import type { UserSubscriptionState } from '../types/subscription';
 
 export interface SlipPurchaseRequest {
@@ -150,6 +151,13 @@ export async function verifyPaymentSlip(
     let updatedSub: UserSubscriptionState | undefined;
     if (data.subscription) {
       updatedSub = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    }
+    if (data.byokUsage && user.uid) {
+      applyServerByokUsageSnapshot(
+        data.byokUsage as Partial<ByokDailyUsage>,
+        user.uid,
+        data.byokCycle as Partial<ByokCycleInfo> | undefined
+      );
     }
 
     return {

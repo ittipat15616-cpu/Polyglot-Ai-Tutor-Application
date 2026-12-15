@@ -6,12 +6,12 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  FileCheck2,
   History,
   Loader2,
   Play,
   Plus,
   Search,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Volume2,
@@ -32,9 +32,9 @@ import {
 import { WordbookEntry, WordbookSource } from '../../types/wordbook';
 import SrsReviewDeck from './SrsReviewDeck';
 import ProgressDashboardView from './ProgressDashboardView';
-import MistakeNotebookView from './MistakeNotebookView';
+import ExamResultsArchiveView from './ExamResultsArchiveView';
 import CallHistoryView from './CallHistoryView';
-import { getActiveMistakeCount, syncMistakesWithFirestore } from '../../services/mistakeService';
+import { loadMockTestResultsHistory } from '../../services/userPersistence';
 import { getCallHistoryCount, syncCallHistoryWithFirestore } from '../../services/callHistoryService';
 import { emitTutorialContext } from '../../utils/tutorialContext';
 
@@ -45,14 +45,16 @@ interface StudyHubAreaProps {
   onAskAI?: (word: string) => void;
 }
 
-type HubSection = 'progress' | 'wordbook' | 'mistakes' | 'call_history';
+type HubSection = 'progress' | 'wordbook' | 'exam_results' | 'call_history';
 type StatusFilter = 'all' | 'due' | 'learning' | 'mastered';
 type SourceFilter = 'all' | WordbookSource;
 
 const SOURCE_OPTIONS: Array<{ id: SourceFilter; label: string }> = [
   { id: 'all', label: 'ทุกแหล่งที่มา' },
   { id: 'lessons', label: 'คลังคำศัพท์' },
+  { id: 'vocab_exam', label: 'สอบคำศัพท์' },
   { id: 'translator', label: 'แปลภาษา' },
+  { id: 'cinema', label: 'โรงหนังภาษา' },
   { id: 'karaoke', label: 'คาราโอเกะ' },
   { id: 'flashcards', label: 'แฟลชการ์ด' },
   { id: 'manual', label: 'เพิ่มเอง' },
@@ -60,7 +62,9 @@ const SOURCE_OPTIONS: Array<{ id: SourceFilter; label: string }> = [
 
 const SOURCE_LABEL_MAP: Record<WordbookSource, string> = {
   lessons: 'คลังคำศัพท์',
+  vocab_exam: 'สอบคำศัพท์',
   flashcards: 'แฟลชการ์ด',
+  cinema: 'โรงหนังภาษา',
   karaoke: 'คาราโอเกะ',
   reading: 'อ่านเรื่องสั้น',
   translator: 'แปลภาษา',
@@ -80,9 +84,7 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
   const [entries, setEntries] = useState<WordbookEntry[]>(() =>
     getCachedWordbookEntries(lang)
   );
-  const [activeMistakeCount, setActiveMistakeCount] = useState<number>(() =>
-    getActiveMistakeCount(lang)
-  );
+  const [examResultsCount, setExamResultsCount] = useState<number>(0);
   const [callHistoryCount, setCallHistoryCount] = useState<number>(() => getCallHistoryCount());
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -118,10 +120,18 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
       .finally(() => setIsSyncing(false));
 
     window.addEventListener('wordbook_updated', refresh);
-    const refreshMistakes = () => setActiveMistakeCount(getActiveMistakeCount(lang));
-    refreshMistakes();
-    syncMistakesWithFirestore().then(() => refreshMistakes());
-    window.addEventListener('mistakes_updated', refreshMistakes);
+    const refreshExamResults = () => {
+      loadMockTestResultsHistory()
+        .then((list) => {
+          const count = list.filter((rec) =>
+            lang === 'CN' ? rec.lang === 'CN' : rec.lang !== 'CN'
+          ).length;
+          setExamResultsCount(count);
+        })
+        .catch(() => {});
+    };
+    refreshExamResults();
+    window.addEventListener('mock_results_updated', refreshExamResults);
 
     const refreshCalls = () => setCallHistoryCount(getCallHistoryCount());
     refreshCalls();
@@ -130,7 +140,7 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
 
     return () => {
       window.removeEventListener('wordbook_updated', refresh);
-      window.removeEventListener('mistakes_updated', refreshMistakes);
+      window.removeEventListener('mock_results_updated', refreshExamResults);
       window.removeEventListener('ai_call_history_updated', refreshCalls);
     };
   }, [lang]);
@@ -409,18 +419,18 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
 
           <button
             type="button"
-            onClick={() => setHubSection('mistakes')}
+            onClick={() => setHubSection('exam_results')}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
-              hubSection === 'mistakes'
+              hubSection === 'exam_results'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <ShieldCheck size={14} className={hubSection === 'mistakes' ? (isChinese ? 'text-rose-600' : 'text-indigo-600') : ''} />
-            <span>ซ่อมจุดอ่อน</span>
-            {activeMistakeCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold tabular-nums">
-                {activeMistakeCount}
+            <FileCheck2 size={14} className={hubSection === 'exam_results' ? (isChinese ? 'text-rose-600' : 'text-indigo-600') : ''} />
+            <span>บันทึกผลสอบ</span>
+            {examResultsCount > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold tabular-nums">
+                {examResultsCount}
               </span>
             )}
           </button>
@@ -454,13 +464,13 @@ export const StudyHubArea: React.FC<StudyHubAreaProps> = ({
             setHubSection('wordbook');
             if (dueEntries.length > 0) startDueReview();
           }}
-          onOpenMistakes={() => setHubSection('mistakes')}
+          onOpenExamResults={() => setHubSection('exam_results')}
         />
-      ) : hubSection === 'mistakes' ? (
-        <MistakeNotebookView
+      ) : hubSection === 'exam_results' ? (
+        <ExamResultsArchiveView
           lang={lang}
+          variant="page"
           onNavigateTab={onNavigateTab}
-          onAskAI={onAskAI}
         />
       ) : hubSection === 'call_history' ? (
         <CallHistoryView onNavigateTab={onNavigateTab} />

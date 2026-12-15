@@ -260,6 +260,11 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
         }
       } catch (err: any) {
         if (err instanceof TranslatorAiError) {
+          if (!paidWithCredits && err.serviceUnavailable) {
+            setPendingAiArgs({ text: cleanText, tone: chosenTone });
+            setFallbackModalReason('byok_google_503');
+            return;
+          }
           if (!paidWithCredits && (err.byokQuotaExhausted || err.byokInvalidKey)) {
             setPendingAiArgs({ text: cleanText, tone: chosenTone });
             setFallbackModalReason('byok_google_429');
@@ -822,10 +827,13 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
           })}
         </div>
 
-        <span className="text-[11px] font-medium text-slate-500">
-          {hasByok
-            ? `สิทธิ์ BYOK เหลือ ${aiQuotaRemaining}/${aiQuotaLimit} วันนี้ (ครบสิทธิ์ใช้ 1 เครดิต/ครั้ง)`
-            : 'ใช้ BYOK ฟรี 150/วัน หรือ 1 เครดิต/ครั้ง (แปลพื้นฐานฟรีตลอด)'}
+        <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+          {(() => {
+            const q = getByokQuotaStatus('translate_ai');
+            return hasByok
+              ? `สิทธิ์ BYOK เหลือ ${aiQuotaRemaining}/${aiQuotaLimit} ${q.currentCycleNounThai} (รีเฟรช${q.cadenceLabelThai} · ครบสิทธิ์ใช้ 1 เครดิต/ครั้ง)`
+              : `ใช้ BYOK ฟรี ${aiQuotaLimit}/${q.perCycleUnitThai} หรือ 1 เครดิต/ครั้ง (แปลพื้นฐานฟรีตลอด)`;
+          })()}
         </span>
       </div>
 
@@ -973,6 +981,14 @@ export const TextTranslatePanel: React.FC<TextTranslatePanelProps> = ({
           setPendingAiArgs(null);
           if (args.text) {
             await executeDeepTranslate(args.tone, args.text, true);
+          }
+        }}
+        onRetryByok={async () => {
+          const args = pendingAiArgs || { text: inputText.trim(), tone };
+          setFallbackModalReason(null);
+          setPendingAiArgs(null);
+          if (args.text) {
+            await executeDeepTranslate(args.tone, args.text, false);
           }
         }}
       />

@@ -75,6 +75,13 @@ import {
   saveCustomDuoPreset,
 } from '../data/duoScenarios';
 import {
+  acquireLiveSessionLock,
+  releaseLiveSessionLock,
+  forceStopActiveLiveSession,
+  subscribeLiveSessionLock,
+  type ActiveLiveSessionInfo,
+} from '../utils/liveSessionLock';
+import {
   type UploadedStudyMaterial,
   extractAndRenderPdfPage,
   loadImageStudyMaterial,
@@ -558,6 +565,7 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
         } catch {}
         outputAudioCtxRef.current = null;
       }
+      releaseLiveSessionLock('duo_studio');
 
       const activeScenario = scenarioRef.current;
       const capturedTurns = turnsRef.current.filter((t) => t.text.trim().length > 0);
@@ -1181,10 +1189,42 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
     connectDuoSocketRef.current = connectDuoSocket;
   }, [connectDuoSocket]);
 
+  const [liveLockConflict, setLiveLockConflict] = useState<ActiveLiveSessionInfo | null>(null);
+
+  useEffect(() => {
+    return subscribeLiveSessionLock((session) => {
+      if (session && session.owner !== 'duo_studio') {
+        setLiveLockConflict(session);
+      } else {
+        setLiveLockConflict(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      releaseLiveSessionLock('duo_studio');
+    };
+  }, []);
+
   // ── Start Single-Device Dual Live Session ──
-  const handleStartDuoSession = async () => {
+  const handleStartDuoSession = async (forceSwitch = false) => {
     if (!auth.currentUser) {
       onOpenLoginModal();
+      return;
+    }
+
+    if (forceSwitch) {
+      forceStopActiveLiveSession();
+    }
+
+    const lock = acquireLiveSessionLock('duo_studio', () => {
+      teardownSession(false);
+    });
+    if (!lock.ok) {
+      setLiveError(
+        `ไม่สามารถเริ่ม AI Duo Studio ได้ เพราะกำลังใช้งาน "${lock.active.labelTh}" อยู่ กรุณาวางสายที่ค้างอยู่ก่อนครับ`
+      );
       return;
     }
 
@@ -2549,8 +2589,19 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
     <div className="flex-1 min-h-0 overflow-y-auto pr-1">
       <div className="max-w-5xl mx-auto space-y-5 pb-6">
         {liveError && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 flex items-center justify-between gap-3">
-            <span>{liveError}</span>
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex-1 flex flex-wrap items-center gap-2">
+              <span>{liveError}</span>
+              {liveLockConflict && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartDuoSession(true)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  วางสายเดิมแล้วเริ่ม Duo Studio
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setLiveError(null)}

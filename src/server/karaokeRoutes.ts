@@ -2,22 +2,40 @@ import express from "express";
 import ytSearch from "yt-search";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
+  AiServiceUnavailableError,
+  AiTimeoutError,
   ByokInvalidKeyError,
   ByokQuotaExhaustedError,
+  formatAiRouteError,
   generateContentWithByokFallback,
+  getErrorDiagnosticSummary,
   isQuotaOrRateLimitError,
+  isTimeoutError,
+  isTransientUnavailableError,
   safeParseGeminiJson,
 } from "./byokGeminiHelper";
+import { recordSystemErrorLog } from "./commercialRoutes";
 import {
   extractBearerToken,
   requireFirebaseAuth,
+  VerifiedAuthUser,
   verifyFirebaseIdToken,
 } from "./authMiddleware";
 import { reserveAiExecution } from "./aiBillingGuard";
-import { isServerAdmin } from "./billingService";
+import {
+  hasServerFullPageAccess,
+  isServerAdmin,
+  loadEffectiveServerSubscription,
+} from "./billingService";
 import { aiHeavyRateLimiter, proxyRateLimiter } from "./rateLimiter";
 import { BoundedLruCache } from "./lruCache";
 import { CURATED_SONGS } from "../data/karaoke/curatedSongs";
+import {
+  analyzeKaraokeSongTranslationStatus,
+  detectKaraokeLanguageFromText,
+  getKaraokeLanguageMeta,
+  normalizeKaraokeLanguage,
+} from "../utils/karaokeUtils";
 
 const CURATED_SONG_MAP = new Map(CURATED_SONGS.map((s) => [s.id, s]));
 
@@ -35,18 +53,23 @@ export interface KaraokeSongRecord {
   alternativeVideoIds?: string[];
   title: string;
   artist: string;
-  language: "en" | "zh";
+  language: string;
+  languageLabel?: string;
   difficulty?: "beginner" | "intermediate" | "advanced";
   thumbnailUrl: string;
   durationSec: number;
   isSynced: boolean;
-  lrcSource: "lrclib" | "manual" | "plain";
+  lrcSource: "lrclib" | "manual" | "plain" | "none";
+  hasTranslation?: boolean;
+  hasReading?: boolean;
+  isPublishedToCommunity?: boolean;
   lines: Array<{
     index: number;
     timeSec: number;
     endSec: number;
     text: string;
     pinyin?: string;
+    reading?: string;
     thaiTranslation: string;
   }>;
   vocabDeck: Array<{
@@ -60,6 +83,7 @@ export interface KaraokeSongRecord {
   playCount?: number;
   cachedAt: number;
   updatedAt: number;
+  createdByUid?: string;
 }
 
 // Bounded in-memory LRU+TTL caches (Firestore holds permanent song cache)
@@ -105,11 +129,6 @@ function stripParentheticalThai(str: string): string {
     .replace(/（[^）]*）/g, "")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function detectLanguageFromText(text: string): "en" | "zh" {
-  const hanMatches = (text || "").match(/[\u4E00-\u9FFF]/g);
-  return hanMatches && hanMatches.length >= 2 ? "zh" : "en";
 }
 
 export function parseSyncedLrc(lrcText: string, fallbackDuration = 240): RawLyricLine[] {
@@ -258,7 +277,7 @@ async function fetchLrclibById(id: number) {
 async function searchLrclibCandidates(
   title: string,
   artist?: string,
-  options?: { expectedLanguage?: "en" | "zh"; targetDurationSec?: number }
+  options?: { expectedLanguage?: string; targetDurationSec?: number }
 ) {
   const cleanTitle = stripParentheticalThai(title)
     .replace(
@@ -358,7 +377,7 @@ async function searchLrclibCandidates(
     if (lyricLines < 8) score -= 200;
     else if (lyricLines >= 14 && lyricLines <= 150) score += 20;
 
-    // Language guard
+    // Language guard (only enforce Han guard for explicit en/zh hints; allow all scripts for other languages)
     if (expectedLang === "zh" && hanCount < 12) score -= 250;
     if (expectedLang === "en" && hanCount > 15) score -= 250;
 
@@ -593,24 +612,120 @@ export function registerKaraokeRoutes(
     }
   }
 
+  const KARAOKE_LOCKED_MESSAGE =
+    "ฟีเจอร์คาราโอเกะฝึกภาษาเปิดให้เฉพาะสมาชิก กรุณาอัปเกรดแพ็กเกจ (เริ่มต้น 69฿) หรือปลดล็อกทุกหน้าตลอดชีพเพื่อใช้งาน";
+
+  async function ensureKaraokeFullPageAccess(
+    user: VerifiedAuthUser | null | undefined,
+    res: express.Response
+  ): Promise<boolean> {
+    if (!user) {
+      res.status(401).json({
+        authRequired: true,
+        error: "กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้งานคาราโอเกะฝึกภาษา",
+      });
+      return false;
+    }
+    const sub = await loadEffectiveServerSubscription(firestoreAdmin || null, user);
+    if (!hasServerFullPageAccess(sub, user)) {
+      res.status(403).json({
+        featureLocked: true,
+        requiresFullPageAccess: true,
+        error: KARAOKE_LOCKED_MESSAGE,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  type KaraokeCacheManifestEntry = {
+    status: "complete" | "partial";
+    translatedLines: number;
+    totalLines: number;
+  };
+
+  function computeKaraokeManifestEntry(song: KaraokeSongRecord): KaraokeCacheManifestEntry | null {
+    const nonEmptyLines = Array.isArray(song?.lines)
+      ? song.lines.filter((l: any) => String(l?.text || "").trim().length > 0)
+      : [];
+    const totalLines = nonEmptyLines.length;
+    if (totalLines === 0) return null;
+    const translatedLines = nonEmptyLines.filter(
+      (l: any) => String(l?.thaiTranslation || "").trim().length > 0
+    ).length;
+    if (translatedLines === 0) return null;
+    const isComplete = translatedLines >= totalLines || (totalLines >= 10 && translatedLines >= totalLines - 1);
+    return {
+      status: isComplete ? "complete" : "partial",
+      translatedLines,
+      totalLines,
+    };
+  }
+
+  let firestoreManifestCache: Record<string, KaraokeCacheManifestEntry> = {};
+  let firestoreManifestLoadedAt = 0;
+
+  async function getFullKaraokeCacheManifest(): Promise<Record<string, KaraokeCacheManifestEntry>> {
+    const now = Date.now();
+    if (firestoreAdmin && now - firestoreManifestLoadedAt > 60_000) {
+      try {
+        const snap = await firestoreAdmin
+          .collection("karaoke_songs")
+          .select("songKey", "lines", "hasTranslation")
+          .limit(500)
+          .get();
+        const rebuilt: Record<string, KaraokeCacheManifestEntry> = {};
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as KaraokeSongRecord;
+          const entry = computeKaraokeManifestEntry(data);
+          if (entry) {
+            rebuilt[docSnap.id] = entry;
+          }
+        });
+        firestoreManifestCache = rebuilt;
+        firestoreManifestLoadedAt = now;
+      } catch (err) {
+        console.warn("[Karaoke Manifest] Firestore Admin manifest scan skipped:", err);
+      }
+    }
+
+    const merged: Record<string, KaraokeCacheManifestEntry> = { ...firestoreManifestCache };
+    for (const key of karaokeMemoryCache.keys()) {
+      const song = karaokeMemoryCache.get(key);
+      if (song) {
+        const entry = computeKaraokeManifestEntry(song);
+        if (entry) {
+          merged[key] = entry;
+        }
+      }
+    }
+    return merged;
+  }
+
   // 1. Search YouTube by keyword OR direct YouTube URL
   app.get("/api/karaoke/search", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
+      if (!(await ensureKaraokeFullPageAccess((req as any).authUser, res))) return;
       const q = String(req.query.q || "").trim().slice(0, 200);
       if (!q) return res.json({ results: [] });
 
+      const manifest = await getFullKaraokeCacheManifest();
       const directId = extractYouTubeVideoId(q);
       if (directId) {
         const item = await lookupYouTubeVideoById(directId);
         const key = makeSongCacheKey({ videoId: item.videoId });
         const cached = await readServerCache(key);
+        const entry = cached ? computeKaraokeManifestEntry(cached) : manifest[key] || null;
         return res.json({
           isDirectUrl: true,
           results: [
             {
               ...item,
-              isCached: Boolean(cached),
-              cachedSongKey: cached ? key : undefined,
+              isCached: Boolean(entry),
+              cachedSongKey: entry ? key : undefined,
+              cacheStatus: entry ? entry.status : "uncached",
+              translatedLines: entry?.translatedLines || 0,
+              totalLines: entry?.totalLines || 0,
             },
           ],
         });
@@ -619,11 +734,14 @@ export function registerKaraokeRoutes(
       const videos = await searchYouTubeVideos(q, 10);
       const enriched = videos.map((v: any) => {
         const key = makeSongCacheKey({ videoId: v.videoId });
-        const cached = karaokeMemoryCache.has(key);
+        const entry = manifest[key] || null;
         return {
           ...v,
-          isCached: cached,
-          cachedSongKey: cached ? key : undefined,
+          isCached: Boolean(entry),
+          cachedSongKey: entry ? key : undefined,
+          cacheStatus: entry ? entry.status : "uncached",
+          translatedLines: entry?.translatedLines || 0,
+          totalLines: entry?.totalLines || 0,
         };
       });
 
@@ -634,14 +752,16 @@ export function registerKaraokeRoutes(
     }
   });
 
-  // 2. List currently server-cached song keys (fast badge lookup for 100-song lobby)
-  app.get("/api/karaoke/cached-keys", (_req, res) => {
-    res.json({ keys: karaokeMemoryCache.keys() });
+  // 2. List currently server-cached song keys + 3-state manifest (complete/partial) for lobby badges
+  app.get("/api/karaoke/cached-keys", async (_req, res) => {
+    const manifest = await getFullKaraokeCacheManifest();
+    res.json({ keys: Object.keys(manifest), manifest });
   });
 
   // 3. Resolve YouTube video + LRCLIB synced lyrics + check cache BEFORE charging any quota/credits
   app.post("/api/karaoke/resolve", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
+      if (!(await ensureKaraokeFullPageAccess((req as any).authUser, res))) return;
       const {
         curatedId,
         videoId: inputVideoId,
@@ -720,8 +840,11 @@ export function registerKaraokeRoutes(
       // Fetch synced lyrics from LRCLIB (exact verified ID first for curated songs!)
       const lyricTitle = lrcTitle || inputTitle || primaryVideo.title;
       const lyricArtist = lrcArtist || inputArtist || primaryVideo.artist;
-      const expectedLangHint: "en" | "zh" | undefined =
-        inputLanguage === "zh" || inputLanguage === "en" ? inputLanguage : undefined;
+      const requestedLang =
+        typeof inputLanguage === "string" && inputLanguage.trim() && inputLanguage !== "auto"
+          ? normalizeKaraokeLanguage(inputLanguage, "")
+          : "";
+      const expectedLangHint = requestedLang || undefined;
 
       let lrcCandidates: any[] = [];
       let bestCandidate: any = null;
@@ -739,7 +862,7 @@ export function registerKaraokeRoutes(
 
       if (!bestCandidate) {
         lrcCandidates = await searchLrclibCandidates(lyricTitle, lyricArtist, {
-          expectedLanguage: expectedLangHint,
+          expectedLanguage: expectedLangHint === "en" || expectedLangHint === "zh" ? expectedLangHint : undefined,
           targetDurationSec: primaryVideo.durationSec || 0,
         });
         bestCandidate = lrcCandidates[0] || null;
@@ -747,21 +870,23 @@ export function registerKaraokeRoutes(
 
       let rawLines: RawLyricLine[] = [];
       let isSynced = false;
-      let lrcSource: "lrclib" | "plain" = "lrclib";
+      let lrcSource: "lrclib" | "plain" | "none" = "none";
 
       if (bestCandidate?.hasSynced && bestCandidate.syncedLyrics) {
         rawLines = parseSyncedLrc(bestCandidate.syncedLyrics, bestCandidate.duration || primaryVideo.durationSec || 240);
         isSynced = rawLines.length > 0;
-        lrcSource = "lrclib";
+        lrcSource = rawLines.length > 0 ? "lrclib" : "none";
       } else if (bestCandidate?.plainLyrics) {
         rawLines = parsePlainLyrics(bestCandidate.plainLyrics);
         isSynced = false;
-        lrcSource = "plain";
+        lrcSource = rawLines.length > 0 ? "plain" : "none";
       }
 
-      const sampleText = rawLines.slice(0, 8).map((l) => l.text).join(" ") || `${lyricTitle} ${lyricArtist}`;
-      const detectedLang: "en" | "zh" =
-        expectedLangHint || detectLanguageFromText(sampleText);
+      const sampleText = rawLines.slice(0, 10).map((l) => l.text).join(" ") || `${lyricTitle} ${lyricArtist}`;
+      const detectedLang = expectedLangHint
+        ? expectedLangHint
+        : detectKaraokeLanguageFromText(sampleText, "other");
+      const langMeta = getKaraokeLanguageMeta(detectedLang);
 
       res.json({
         cached: false,
@@ -772,7 +897,8 @@ export function registerKaraokeRoutes(
           alternativeVideoIds,
           title: inputTitle || primaryVideo.title,
           artist: inputArtist || primaryVideo.artist,
-          language: detectedLang,
+          language: langMeta.code,
+          languageLabel: langMeta.labelTh,
           thumbnailUrl: primaryVideo.thumbnailUrl,
           durationSec: primaryVideo.durationSec || bestCandidate?.duration || 240,
           isSynced,
@@ -799,6 +925,7 @@ export function registerKaraokeRoutes(
   // 4. Search alternative LRCLIB versions from inside Karaoke Studio
   app.post("/api/karaoke/lrc-search", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
+      if (!(await ensureKaraokeFullPageAccess((req as any).authUser, res))) return;
       const { title, artist, language, durationSec } = req.body || {};
       const safeTitle = String(title || "").trim().slice(0, 200);
       const safeArtist = String(artist || "").trim().slice(0, 200);
@@ -825,6 +952,7 @@ export function registerKaraokeRoutes(
         title,
         artist,
         language,
+        languageLabel,
         difficulty,
         thumbnailUrl,
         durationSec,
@@ -834,10 +962,11 @@ export function registerKaraokeRoutes(
         byokKey,
         useByokQuota,
         forceRetranslate,
+        skipGlobalCacheWrite,
       } = req.body || {};
 
       if (!videoId || !Array.isArray(rawLines) || rawLines.length === 0) {
-        return res.status(400).json({ error: "ไม่พบเนื้อเพลงสำหรับแปล กรุณาลองค้นหาเวอร์ชันเนื้อเพลงอื่น" });
+        return res.status(400).json({ error: "ไม่พบเนื้อเพลงสำหรับแปล กรุณาใส่เนื้อร้องหรือค้นหาเวอร์ชันเนื้อเพลงอื่น" });
       }
 
       const normalizedCuratedId = typeof curatedId === "string" ? curatedId.trim() : "";
@@ -863,62 +992,78 @@ export function registerKaraokeRoutes(
       let verifiedUser: Awaited<ReturnType<typeof verifyFirebaseIdToken>> = null;
       let allowForceRetranslate = false;
 
-      // Only verified Admins may bypass the shared song cache via forceRetranslate
+      // Enforce Google Sign-In and full-page membership BEFORE returning cached or AI-translated songs
+      verifiedUser = await verifyFirebaseIdToken(extractBearerToken(req));
+      if (!(await ensureKaraokeFullPageAccess(verifiedUser, res))) return;
+
+      // Check existing cached record
+      const existingCached = await readServerCache(finalKey);
       if (forceRetranslate) {
-        verifiedUser = await verifyFirebaseIdToken(extractBearerToken(req));
-        allowForceRetranslate = Boolean(verifiedUser && isServerAdmin(verifiedUser));
+        const isCreator = Boolean(
+          verifiedUser && existingCached?.createdByUid && existingCached.createdByUid === verifiedUser.uid
+        );
+        allowForceRetranslate = Boolean(
+          verifiedUser && (isServerAdmin(verifiedUser) || isCreator || Boolean(skipGlobalCacheWrite))
+        );
       }
 
-      if (!allowForceRetranslate) {
-        const cached = await readServerCache(finalKey);
-        if (cached) {
-          return res.json({ song: cached, cached: true, usedByok: false });
+      if (!allowForceRetranslate && existingCached) {
+        const cachedAnalysis = analyzeKaraokeSongTranslationStatus(existingCached);
+        const manifestEntry = computeKaraokeManifestEntry(existingCached);
+        if (cachedAnalysis.isTranslated || manifestEntry) {
+          return res.json({
+            song: {
+              ...existingCached,
+              hasTranslation: cachedAnalysis.hasTranslation || Boolean(manifestEntry),
+              hasReading: cachedAnalysis.hasReading,
+              cacheStatus: manifestEntry?.status || "complete",
+              translatedLines: manifestEntry?.translatedLines,
+              totalLines: manifestEntry?.totalLines,
+            },
+            cached: true,
+            usedByok: false,
+          });
         }
       }
 
-      // Any uncached translation invokes a Gemini API Key (BYOK or Server) -> strictly require Google Sign-In
-      if (!verifiedUser) {
-        verifiedUser = await verifyFirebaseIdToken(extractBearerToken(req));
-      }
-      if (!verifiedUser) {
-        return res.status(401).json({
-          authRequired: true,
-          error: "กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI แปลเพลงใหม่หรือใช้งาน BYOK",
-        });
-      }
-
-      const cleanByokKey = typeof byokKey === "string" ? byokKey.trim() : "";
-      const curatedUsesByok = isVerifiedCurated && cleanByokKey.length > 15;
-
-      // Verified curated songs with user's BYOK key are FREE (0 credits, does NOT consume 10/day new-song BYOK quota).
-      // All other uncached translations — including curated songs WITHOUT BYOK and any non-curated YouTube song —
-      // MUST pass server-authoritative BYOK quota check OR atomic 2-credit deduction BEFORE touching the server key.
-      if (!curatedUsesByok) {
-        reservation = await reserveAiExecution(firestoreAdmin, verifiedUser, {
-          feature: "karaoke_translate",
-          creditCost: 2,
-          preferByok: Boolean(useByokQuota),
-          byokKey,
-        });
-        if (!reservation.ok) {
-          return res.status(reservation.status).json(reservation.payload);
-        }
+      // STRICT CACHE-ONLY FREE POLICY:
+      // Curated songs are NO LONGER free when uncached!
+      // Every uncached song MUST pass server-authoritative BYOK quota check OR atomic 2-credit deduction.
+      reservation = await reserveAiExecution(firestoreAdmin, verifiedUser!, {
+        feature: "karaoke_translate",
+        creditCost: 2,
+        preferByok: Boolean(useByokQuota),
+        byokKey,
+        requireFullPageAccess: true,
+        featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
       }
 
-      const executeWithByok = curatedUsesByok
-        ? true
-        : Boolean(reservation && reservation.ok && reservation.mode === "byok");
-      const activeByokKey = curatedUsesByok
-        ? cleanByokKey
-        : reservation && reservation.ok && reservation.mode === "byok"
+      const executeWithByok = Boolean(reservation && reservation.ok && reservation.mode === "byok");
+      const activeByokKey =
+        reservation && reservation.ok && reservation.mode === "byok"
           ? reservation.cleanByokKey
           : null;
 
-      const lang: "en" | "zh" = isVerifiedCurated && curatedEntry
-        ? curatedEntry.language
-        : language === "zh"
-          ? "zh"
-          : "en";
+      const sampleLyricText = rawLines
+        .slice(0, 12)
+        .map((l: any) => String(l?.text || ""))
+        .join(" ");
+      const lang =
+        isVerifiedCurated && curatedEntry
+          ? curatedEntry.language
+          : normalizeKaraokeLanguage(
+              typeof language === "string" && language !== "auto" ? language : "",
+              detectKaraokeLanguageFromText(sampleLyricText || String(title || ""), "other")
+            );
+      const safeCustomLabel =
+        typeof languageLabel === "string" && languageLabel.trim()
+          ? languageLabel.trim().slice(0, 40)
+          : undefined;
+      const langMeta = getKaraokeLanguageMeta(lang, safeCustomLabel);
+
       const cappedLines: RawLyricLine[] = rawLines.slice(0, 180);
 
       // Deduplicate identical lines to save ~45% tokens and keep free-tier responses fast & complete
@@ -927,7 +1072,7 @@ export function registerKaraokeRoutes(
       const lineToUniqueId: number[] = [];
 
       for (const line of cappedLines) {
-        const norm = (line.text || "").trim();
+        const norm = String(line.text || "").trim();
         let uid = uniqueTextMap.get(norm);
         if (uid === undefined) {
           uid = uniqueLines.length;
@@ -941,102 +1086,153 @@ export function registerKaraokeRoutes(
       const authoritativeArtist = isVerifiedCurated && curatedEntry ? curatedEntry.artist : String(artist || "");
 
       const isChinese = lang === "zh";
-      const prompt = `You are an expert ${isChinese ? "Mandarin Chinese" : "English"}-to-Thai song lyric translator and language teacher.
-Song: "${authoritativeTitle}" by "${authoritativeArtist}"
+      const isThaiSong = lang === "th";
+      const translationRuleEn = isThaiSong
+        ? "clear, easy-to-understand Thai meaning/paraphrase (or natural English meaning + short Thai nuance) so learners understand the lyrics deeply."
+        : "natural, poetic yet easy-to-understand Thai translation so Thai learners immediately grasp the real meaning.";
 
-Task:
-1. Translate EVERY item in "uniqueLines" into natural, poetic yet easy-to-understand Thai so Thai learners immediately grasp the real meaning.${
-        isChinese
-          ? '\n2. Provide accurate tone-marked Pinyin (e.g., "yuè liàng dài biǎo wǒ de xīn") for EVERY line in the "py" field.'
-          : ""
-      }
-3. Extract 6 to 10 high-value, useful vocabulary words, idioms, or phrases from this song into "vocabDeck" for language study (with ${
-        isChinese ? "tone-marked Pinyin" : "simple IPA/pronunciation hint"
-      }, Thai meaning, part of speech, exact lyric quote, and a brief 1-sentence Thai usage tip).
-
-Return STRICT JSON matching the schema. Every single "u" index from 0 to ${uniqueLines.length - 1} MUST appear in "translations".
-
-uniqueLines:
-${JSON.stringify(uniqueLines)}`;
-
-      const translationItemProperties: Record<string, any> = {
-        u: { type: Type.INTEGER },
-        th: { type: Type.STRING },
-      };
-      const translationRequired = ["u", "th"];
-      if (isChinese) {
-        translationItemProperties.py = { type: Type.STRING };
-        translationRequired.push("py");
-      }
-
-      const aiRes = await generateContentWithByokFallback({
-        contents: prompt,
-        useByokQuota: executeWithByok,
-        strictByokOnly: executeWithByok,
-        byokKey: activeByokKey,
-        byokProfile: "flash38",
-        serverDefaultModel: "gemini-4-hydrogen",
-        serverThinkingLevel: ThinkingLevel.LOW,
-        getServerClient: !executeWithByok ? getServerGeminiClient : undefined,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              translations: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: translationItemProperties,
-                  required: translationRequired,
-                },
-              },
-              vocabDeck: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    word: { type: Type.STRING },
-                    reading: { type: Type.STRING },
-                    meaningTh: { type: Type.STRING },
-                    partOfSpeech: { type: Type.STRING },
-                    exampleLine: { type: Type.STRING },
-                    noteTh: { type: Type.STRING },
-                  },
-                  required: ["word", "meaningTh", "exampleLine"],
-                },
-              },
-            },
-            required: ["translations", "vocabDeck"],
-          },
+      const translationItemSchema = {
+        type: Type.OBJECT,
+        properties: {
+          u: { type: Type.INTEGER },
+          th: { type: Type.STRING },
+          rd: { type: Type.STRING },
         },
-      });
+        required: ["u", "th", "rd"],
+      };
 
-      const parsed = safeParseGeminiJson(aiRes.text || "{}");
+      const vocabDeckSchema = {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            word: { type: Type.STRING },
+            reading: { type: Type.STRING },
+            meaningTh: { type: Type.STRING },
+            partOfSpeech: { type: Type.STRING },
+            exampleLine: { type: Type.STRING },
+            noteTh: { type: Type.STRING },
+          },
+          required: ["word", "meaningTh", "exampleLine"],
+        },
+      };
 
-      const transByUnique = new Map<number, { th: string; py?: string }>();
-      if (Array.isArray(parsed.translations)) {
-        for (const item of parsed.translations) {
-          if (typeof item?.u === "number") {
-            transByUnique.set(item.u, {
-              th: String(item.th || "").trim(),
-              py: item.py ? String(item.py).trim() : undefined,
-            });
-          }
+      // Smart chunking: songs with > 25 unique lines are split into 25-line chunks (usually 1-2 requests/song)
+      // with a 600ms inter-chunk pause to stay well under BYOK RPM limits while keeping latency low.
+      const CHUNK_THRESHOLD = 25;
+      const CHUNK_SIZE = 25;
+      const chunks: Array<Array<{ u: number; t: string }>> = [];
+      if (uniqueLines.length <= CHUNK_THRESHOLD) {
+        chunks.push(uniqueLines);
+      } else {
+        for (let i = 0; i < uniqueLines.length; i += CHUNK_SIZE) {
+          chunks.push(uniqueLines.slice(i, i + CHUNK_SIZE));
         }
       }
+
+      const transByUnique = new Map<number, { th: string; rd: string }>();
+      let parsedVocabDeck: any[] = [];
+      let lastAiRes: { text: string; usedByok: boolean; modelUsed: string } = {
+        text: "",
+        usedByok: executeWithByok,
+        modelUsed: "gemini-3.5-flash-lite",
+      };
+
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+        if (chunkIdx > 0) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        const chunkLines = chunks[chunkIdx];
+        const includeVocab = chunkIdx === 0;
+        const idxList = chunkLines.map((c) => c.u);
+        const prompt = `You are an expert ${langMeta.labelEn}-to-Thai song lyric translator and language teacher.
+Song: "${authoritativeTitle}" by "${authoritativeArtist}"
+Language: ${langMeta.labelEn} (${langMeta.code})
+
+Task:
+1. For EVERY item in "uniqueLines", provide:
+   - "th": ${translationRuleEn}
+   - "rd": ${langMeta.readingInstructionEn} for EVERY single line (never leave empty!).${
+     includeVocab
+       ? `\n2. Extract 6 to 10 high-value, useful vocabulary words, idioms, or phrases from this song into "vocabDeck" for language study (with pronunciation reading, Thai meaning, part of speech, exact lyric quote, and a brief 1-sentence Thai usage tip).`
+       : ""
+   }
+
+Return STRICT JSON matching the schema. Every "u" index in [${idxList[0]}..${idxList[idxList.length - 1]}] MUST appear in "translations".
+
+uniqueLines:
+${JSON.stringify(chunkLines)}`;
+
+        const chunkRes = await generateContentWithByokFallback({
+          contents: prompt,
+          useByokQuota: executeWithByok,
+          strictByokOnly: executeWithByok,
+          byokKey: activeByokKey,
+          byokProfile: "flash38",
+          byokThinkingLevel: ThinkingLevel.LOW,
+          serverDefaultModel: "gemini-3.5-flash-lite",
+          serverThinkingLevel: ThinkingLevel.LOW,
+          getServerClient: !executeWithByok ? getServerGeminiClient : undefined,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: includeVocab
+              ? {
+                  type: Type.OBJECT,
+                  properties: {
+                    translations: { type: Type.ARRAY, items: translationItemSchema },
+                    vocabDeck: vocabDeckSchema,
+                  },
+                  required: ["translations", "vocabDeck"],
+                }
+              : {
+                  type: Type.OBJECT,
+                  properties: {
+                    translations: { type: Type.ARRAY, items: translationItemSchema },
+                  },
+                  required: ["translations"],
+                },
+          },
+        });
+
+        lastAiRes = chunkRes;
+        const parsedChunk = safeParseGeminiJson(chunkRes.text || "{}");
+        if (Array.isArray(parsedChunk.translations)) {
+          for (const item of parsedChunk.translations) {
+            if (typeof item?.u === "number") {
+              transByUnique.set(item.u, {
+                th: String(item.th || "").trim(),
+                rd: String(item.rd || item.py || "").trim(),
+              });
+            }
+          }
+        }
+        if (includeVocab && Array.isArray(parsedChunk.vocabDeck)) {
+          parsedVocabDeck = parsedChunk.vocabDeck;
+        }
+      }
+
+      const aiRes = lastAiRes;
+      const parsed = { vocabDeck: parsedVocabDeck };
 
       const translatedLines = cappedLines.map((line, idx) => {
         const uid = lineToUniqueId[idx];
         const tr = transByUnique.get(uid);
+        const rawText = String(line.text || "");
+        const readingVal = tr?.rd || (/^[a-zA-Z0-9\s'".,!?()-]+$/.test(rawText) ? rawText : "");
         return {
           index: idx,
           timeSec: Number(line.timeSec),
           endSec: Number(line.endSec),
-          text: line.text,
-          pinyin: isChinese ? tr?.py || "" : undefined,
+          text: rawText,
+          reading: readingVal,
+          pinyin: isChinese ? readingVal : undefined,
           thaiTranslation: tr?.th || "",
         };
+      });
+
+      const translatedAnalysis = analyzeKaraokeSongTranslationStatus({
+        lines: translatedLines,
+        language: langMeta.code,
       });
 
       const vocabDeck = Array.isArray(parsed.vocabDeck)
@@ -1058,27 +1254,38 @@ ${JSON.stringify(uniqueLines)}`;
         alternativeVideoIds: Array.isArray(alternativeVideoIds) ? alternativeVideoIds.slice(0, 5) : [],
         title: authoritativeTitle || "Untitled Song",
         artist: authoritativeArtist || "Unknown Artist",
-        language: lang,
+        language: langMeta.code,
+        languageLabel: langMeta.labelTh,
         difficulty: isVerifiedCurated && curatedEntry ? curatedEntry.difficulty : difficulty || undefined,
         thumbnailUrl: thumbnailUrl || `https://i.ytimg.com/vi/${cleanVideoId}/hqdefault.jpg`,
         durationSec: Number(durationSec) || 240,
         isSynced: Boolean(isSynced),
         lrcSource: lrcSource || "lrclib",
+        hasTranslation: translatedAnalysis.hasTranslation,
+        hasReading: translatedAnalysis.hasReading,
+        isPublishedToCommunity: Boolean(isVerifiedCurated ? false : !skipGlobalCacheWrite),
         lines: translatedLines,
         vocabDeck,
         playCount: 1,
-        cachedAt: now,
+        cachedAt: existingCached?.cachedAt || now,
         updatedAt: now,
+        createdByUid: existingCached?.createdByUid || verifiedUser!.uid,
       };
 
-      await writeServerCache(songRecord);
+      if (!skipGlobalCacheWrite || isVerifiedCurated) {
+        await writeServerCache(songRecord);
+        const manifestEntry = computeKaraokeManifestEntry(songRecord);
+        if (manifestEntry) {
+          firestoreManifestCache[songRecord.songKey] = manifestEntry;
+        }
+      }
       const billing = reservation && reservation.ok ? await reservation.commitSuccess() : null;
 
       res.json({
         song: songRecord,
         cached: false,
         usedByok: aiRes.usedByok,
-        isCuratedFree: curatedUsesByok,
+        isCuratedFree: false,
         modelUsed: aiRes.modelUsed,
         subscription: billing?.subscription || undefined,
         byokUsage: billing?.byokUsage || undefined,
@@ -1087,32 +1294,295 @@ ${JSON.stringify(uniqueLines)}`;
       if (reservation && reservation.ok) {
         await reservation.rollback();
       }
-      if (err instanceof ByokInvalidKeyError) {
-        return res.status(400).json({
-          error: err.message,
-          byokInvalidKey: true,
+      const wasByokAttempt = Boolean(
+        reservation && reservation.ok && reservation.mode === "byok"
+      );
+      if (
+        err instanceof AiServiceUnavailableError ||
+        err instanceof AiTimeoutError ||
+        isTransientUnavailableError(err) ||
+        isTimeoutError(err) ||
+        isQuotaOrRateLimitError(err)
+      ) {
+        const diag = getErrorDiagnosticSummary(err);
+        void recordSystemErrorLog(firestoreAdmin, {
+          source: "karaoke",
+          severity: "warn",
+          message: `[karaoke_translate:${wasByokAttempt ? "BYOK" : "Server"}] ${diag}`,
+          route: "/api/karaoke/translate",
+          uid: (req as any).authUser?.uid,
         });
       }
-      if (err instanceof ByokQuotaExhaustedError) {
-        return res.status(429).json({
-          error: err.message,
-          byokQuotaExhausted: true,
-        });
-      }
-      if (isQuotaOrRateLimitError(err)) {
-        const wasByokAttempt = Boolean(
-          (reservation && reservation.ok && reservation.mode === "byok") ||
-            (typeof req.body?.byokKey === "string" && req.body.byokKey.trim().length > 15 && req.body?.curatedId)
-        );
-        return res.status(429).json({
-          error: wasByokAttempt
-            ? "โควตาคีย์ส่วนตัว (BYOK) เต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้งครับ"
-            : "โควตา AI ของเซิร์ฟเวอร์เต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่ หรือเชื่อมคีย์ส่วนตัว (BYOK) เพื่อแปลฟรีทันทีครับ",
-          byokQuotaExhausted: wasByokAttempt,
-        });
-      }
+      const formatted = formatAiRouteError(
+        err,
+        "ไม่สามารถแปลเพลงได้ในขณะนี้ กรุณาลองใหม่อีกครั้งครับ",
+        {
+          wasByokRequest: wasByokAttempt,
+          byokQuotaMessage:
+            "โควตาคีย์ส่วนตัว (BYOK) เต็มชั่วคราว กรุณารอสักครู่แล้วลองใหม่อีกครั้งครับ",
+        }
+      );
       console.error("[Karaoke Translate] Error:", err);
-      res.status(500).json({ error: err?.message || "ไม่สามารถแปลเพลงได้ในขณะนี้" });
+      return res.status(formatted.status).json(formatted.payload);
+    }
+  });
+
+  // 5b. Targeted AI translation + reading for 1 or specific missing/edited lyric lines (fast, preserves all other lines)
+  // Uses BYOK key (karaoke_explain quota) OR atomic 1-credit deduction on server
+  app.post("/api/karaoke/translate-lines", requireFirebaseAuth, aiHeavyRateLimiter, async (req, res) => {
+    const authUser = (req as any).authUser;
+    const reqPaidWithCredits = Boolean(req.body?.paidWithCredits);
+    const reqByok = typeof req.body?.byokKey === "string" ? req.body.byokKey.trim() : "";
+    const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok.length > 15);
+    let reservation: Awaited<ReturnType<typeof reserveAiExecution>> | null = null;
+    try {
+      const { title, artist, language, languageLabel, lines } = req.body || {};
+      if (!Array.isArray(lines) || lines.length === 0) {
+        return res.status(400).json({ error: "กรุณาระบุท่อนเพลงที่ต้องการแปลอย่างน้อย 1 ท่อน" });
+      }
+
+      const sanitizedTargets = lines
+        .slice(0, 80)
+        .map((item: any) => ({
+          index: Number(item?.index),
+          text: String(item?.text || "").trim().slice(0, 400),
+        }))
+        .filter((item: { index: number; text: string }) => Number.isInteger(item.index) && item.index >= 0 && item.text.length > 0);
+
+      if (sanitizedTargets.length === 0) {
+        return res.status(400).json({ error: "ไม่พบข้อความเนื้อเพลงในท่อนที่เลือกครับ" });
+      }
+
+      reservation = await reserveAiExecution(firestoreAdmin, authUser, {
+        feature: "karaoke_explain",
+        creditCost: 1,
+        preferByok: wasByokRequest,
+        byokKey: reqByok,
+        requireFullPageAccess: true,
+        featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
+        requireExplicitCreditConsent: true,
+        explicitCreditConsent: reqPaidWithCredits,
+        missingConsentStatus: 403,
+        missingConsentPayload: {
+          byokRequired: true,
+          error:
+            "ต้องเชื่อมคีย์ฟรี BYOK หรือใช้ 1 เครดิตเพื่อแปลเฉพาะท่อนที่ยังไม่มีคำแปลครับ",
+        },
+      });
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.payload);
+      }
+
+      const sampleText = sanitizedTargets.slice(0, 8).map((l) => l.text).join(" ");
+      const lang = normalizeKaraokeLanguage(
+        typeof language === "string" && language !== "auto" ? language : "",
+        detectKaraokeLanguageFromText(sampleText || String(title || ""), "other")
+      );
+      const safeCustomLabel =
+        typeof languageLabel === "string" && languageLabel.trim()
+          ? languageLabel.trim().slice(0, 40)
+          : undefined;
+      const langMeta = getKaraokeLanguageMeta(lang, safeCustomLabel);
+      const isChinese = lang === "zh";
+      const isThaiSong = lang === "th";
+
+      // Deduplicate identical requested lines to keep prompt ultra-fast & compact
+      const uniqueMap = new Map<string, number>();
+      const uniqueItems: Array<{ u: number; t: string }> = [];
+      const targetToUnique: number[] = [];
+
+      for (const item of sanitizedTargets) {
+        let uid = uniqueMap.get(item.text);
+        if (uid === undefined) {
+          uid = uniqueItems.length;
+          uniqueMap.set(item.text, uid);
+          uniqueItems.push({ u: uid, t: item.text });
+        }
+        targetToUnique.push(uid);
+      }
+
+      const safeTitle = String(title || "Song").trim().slice(0, 160);
+      const safeArtist = String(artist || "").trim().slice(0, 160);
+
+      // Chunk missing-line batches (>25 lines) into 25-line chunks with a 600ms inter-chunk pause
+      const LINE_CHUNK_SIZE = 25;
+      const itemChunks: Array<Array<{ u: number; t: string }>> = [];
+      if (uniqueItems.length <= 25) {
+        itemChunks.push(uniqueItems);
+      } else {
+        for (let i = 0; i < uniqueItems.length; i += LINE_CHUNK_SIZE) {
+          itemChunks.push(uniqueItems.slice(i, i + LINE_CHUNK_SIZE));
+        }
+      }
+
+      const transByUnique = new Map<number, { th: string; rd: string }>();
+      let aiRes: { text: string; usedByok: boolean; modelUsed: string } = {
+        text: "",
+        usedByok: reservation.mode === "byok",
+        modelUsed: "gemini-3.5-flash-lite",
+      };
+
+      for (let chunkIdx = 0; chunkIdx < itemChunks.length; chunkIdx++) {
+        if (chunkIdx > 0) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        const chunkItems = itemChunks[chunkIdx];
+        const prompt = `You are an expert ${langMeta.labelEn}-to-Thai song lyric translator and language teacher.
+Song: "${safeTitle}"${safeArtist ? ` by "${safeArtist}"` : ""}
+Language: ${langMeta.labelEn} (${langMeta.code})
+
+Task:
+For EVERY item in "uniqueLines", provide:
+- "th": ${
+          isThaiSong
+            ? "clear, easy-to-understand Thai meaning/paraphrase (or natural English meaning + short Thai nuance)."
+            : "natural, poetic yet easy-to-understand Thai translation so Thai learners immediately grasp the real meaning."
+        }
+- "rd": ${langMeta.readingInstructionEn} for EVERY single line (never leave empty!).
+
+Return STRICT JSON matching the schema. Every "u" index in [${chunkItems[0].u}..${chunkItems[chunkItems.length - 1].u}] MUST appear in "translations".
+
+uniqueLines:
+${JSON.stringify(chunkItems)}`;
+
+        aiRes = await generateContentWithByokFallback({
+          contents: prompt,
+          useByokQuota: reservation.mode === "byok",
+          strictByokOnly: reservation.mode === "byok",
+          byokKey: reservation.mode === "byok" ? reservation.cleanByokKey : null,
+          byokProfile: "flash_lite",
+          byokThinkingLevel: ThinkingLevel.LOW,
+          serverDefaultModel: "gemini-3.5-flash-lite",
+          serverThinkingLevel: ThinkingLevel.LOW,
+          getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                translations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      u: { type: Type.INTEGER },
+                      th: { type: Type.STRING },
+                      rd: { type: Type.STRING },
+                    },
+                    required: ["u", "th", "rd"],
+                  },
+                },
+              },
+              required: ["translations"],
+            },
+          },
+        });
+
+        const parsed = safeParseGeminiJson(aiRes.text || "{}");
+        if (Array.isArray(parsed.translations)) {
+          for (const row of parsed.translations) {
+            if (typeof row?.u === "number") {
+              transByUnique.set(row.u, {
+                th: String(row.th || "").trim(),
+                rd: String(row.rd || row.py || "").trim(),
+              });
+            }
+          }
+        }
+      }
+
+      const translations = sanitizedTargets.map((target, idx) => {
+        const tr = transByUnique.get(targetToUnique[idx]);
+        const readingVal = tr?.rd || (/^[a-zA-Z0-9\s'".,!?()-]+$/.test(target.text) ? target.text : "");
+        return {
+          index: target.index,
+          thaiTranslation: tr?.th || "",
+          reading: readingVal,
+          pinyin: isChinese ? readingVal : undefined,
+        };
+      });
+
+      // Merge newly translated lines back into global shared cache if songKey matches an existing cached song
+      const cleanSongKey = typeof req.body?.songKey === "string" ? req.body.songKey.trim().slice(0, 128) : "";
+      let updatedManifestEntry: KaraokeCacheManifestEntry | null = null;
+      if (cleanSongKey) {
+        try {
+          const existing = await readServerCache(cleanSongKey);
+          if (existing && Array.isArray(existing.lines) && existing.lines.length > 0) {
+            const patchByIdx = new Map(translations.map((t) => [t.index, t]));
+            const mergedLines = existing.lines.map((line: any, i: number) => {
+              const patch = patchByIdx.get(i);
+              if (!patch) return line;
+              const nextReading = patch.reading || line.reading || line.pinyin || "";
+              return {
+                ...line,
+                thaiTranslation: patch.thaiTranslation || line.thaiTranslation || "",
+                reading: nextReading || undefined,
+                pinyin: isChinese ? patch.pinyin || nextReading || line.pinyin : line.pinyin,
+              };
+            });
+            const mergedAnalysis = analyzeKaraokeSongTranslationStatus({
+              lines: mergedLines,
+              language: existing.language,
+            });
+            const mergedSong: KaraokeSongRecord = {
+              ...existing,
+              lines: mergedLines,
+              hasTranslation: mergedAnalysis.hasTranslation,
+              hasReading: mergedAnalysis.hasReading,
+              updatedAt: Date.now(),
+            };
+            await writeServerCache(mergedSong);
+            updatedManifestEntry = computeKaraokeManifestEntry(mergedSong);
+            if (updatedManifestEntry) {
+              firestoreManifestCache[cleanSongKey] = updatedManifestEntry;
+            }
+          }
+        } catch (mergeErr) {
+          console.warn("[Karaoke Translate Lines] Global cache merge skipped:", mergeErr);
+        }
+      }
+
+      const billing = await reservation.commitSuccess();
+      return res.json({
+        translations,
+        cacheEntry: updatedManifestEntry || undefined,
+        usedByok: aiRes.usedByok,
+        modelUsed: aiRes.modelUsed,
+        subscription: billing.subscription || undefined,
+        byokUsage: billing.byokUsage || undefined,
+      });
+    } catch (err: any) {
+      if (reservation && reservation.ok) {
+        await reservation.rollback();
+      }
+      if (
+        err instanceof AiServiceUnavailableError ||
+        err instanceof AiTimeoutError ||
+        isTransientUnavailableError(err) ||
+        isTimeoutError(err) ||
+        isQuotaOrRateLimitError(err)
+      ) {
+        const diag = getErrorDiagnosticSummary(err);
+        void recordSystemErrorLog(firestoreAdmin, {
+          source: "karaoke",
+          severity: "warn",
+          message: `[karaoke_translate_lines:${wasByokRequest ? "BYOK" : "Server"}] ${diag}`,
+          route: "/api/karaoke/translate-lines",
+          uid: authUser?.uid,
+        });
+      }
+      const formatted = formatAiRouteError(
+        err,
+        "ไม่สามารถแปลท่อนเพลงนี้ได้ในขณะนี้ กรุณาลองใหม่อีกครั้งครับ",
+        {
+          wasByokRequest,
+          byokQuotaMessage:
+            "โควตาคีย์ส่วนตัว (BYOK) เต็มชั่วคราว กรุณารอสักครู่หรือใช้ 1 เครดิตเพื่อแปลท่อนนี้ต่อครับ",
+        }
+      );
+      console.error("[Karaoke Translate Lines] Error:", err);
+      return res.status(formatted.status).json(formatted.payload);
     }
   });
 
@@ -1134,22 +1604,26 @@ ${JSON.stringify(uniqueLines)}`;
         creditCost: 1,
         preferByok: wasByokRequest,
         byokKey: reqByok,
+        requireFullPageAccess: true,
+        featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
         requireExplicitCreditConsent: true,
         explicitCreditConsent: reqPaidWithCredits,
         missingConsentStatus: 403,
         missingConsentPayload: {
           byokRequired: true,
           error:
-            "ต้องเชื่อมคีย์ฟรี BYOK (100 คำ/วัน) หรือใช้ 1 เครดิตในแอปเพื่อใช้ AI อธิบายคำนอกพจนานุกรม (คำในคลังศัพท์และพจนานุกรมในแอปยังดูได้ฟรีตลอด)",
+            "ต้องเชื่อมคีย์ฟรี BYOK (โควตาฟรี 100 คำตามรอบแพ็กเกจ) หรือใช้ 1 เครดิตในแอปเพื่อใช้ AI อธิบายคำนอกพจนานุกรม (คำในคลังศัพท์และพจนานุกรมในแอปยังดูได้ฟรีตลอด)",
         },
       });
       if (!reservation.ok) {
         return res.status(reservation.status).json(reservation.payload);
       }
 
-      const isChinese = language === "zh";
+      const explainLangMeta = getKaraokeLanguageMeta(
+        typeof language === "string" ? language : detectKaraokeLanguageFromText(`${cleanWord} ${lineText || ""}`, "en")
+      );
       const safeLine = String(lineText || "").trim().slice(0, 300);
-      const prompt = `Explain the ${isChinese ? "Mandarin Chinese" : "English"} word or phrase in Thai for a learner listening to a song.
+      const prompt = `Explain the ${explainLangMeta.labelEn} word or phrase in Thai for a learner listening to a song.
 Target word/phrase: ${JSON.stringify(cleanWord)}
 Lyric line context: ${JSON.stringify(safeLine)}
 
@@ -1163,7 +1637,7 @@ Rules:
           word: { type: Type.STRING },
           reading: {
             type: Type.STRING,
-            description: isChinese ? "tone-marked Pinyin" : "simple pronunciation guide / IPA",
+            description: explainLangMeta.readingInstructionEn,
           },
           meaningTh: { type: Type.STRING, description: "concise Thai meaning" },
           contextExplanationTh: {
@@ -1184,7 +1658,9 @@ Rules:
         strictByokOnly: reservation.mode === "byok",
         byokKey: reservation.mode === "byok" ? reservation.cleanByokKey : null,
         byokProfile: "flash_lite",
-        serverDefaultModel: "gemini-4-hydrogen",
+        byokThinkingLevel: ThinkingLevel.LOW,
+        serverDefaultModel: "gemini-3.5-flash-lite",
+        serverThinkingLevel: ThinkingLevel.LOW,
         getServerClient: reservation.mode === "credits" ? getServerGeminiClient : undefined,
         config: {
           responseMimeType: "application/json",
@@ -1209,27 +1685,33 @@ Rules:
       if (reservation && reservation.ok) {
         await reservation.rollback();
       }
-      if (err instanceof ByokInvalidKeyError) {
-        return res.status(400).json({
-          byokInvalidKey: true,
-          error: err.message,
+      if (
+        err instanceof AiServiceUnavailableError ||
+        err instanceof AiTimeoutError ||
+        isTransientUnavailableError(err) ||
+        isTimeoutError(err) ||
+        isQuotaOrRateLimitError(err)
+      ) {
+        const diag = getErrorDiagnosticSummary(err);
+        void recordSystemErrorLog(firestoreAdmin, {
+          source: "karaoke",
+          severity: "warn",
+          message: `[karaoke_explain:${wasByokRequest ? "BYOK" : "Server"}] ${diag}`,
+          route: "/api/karaoke/explain-word",
+          uid: authUser?.uid,
         });
       }
-      if (wasByokRequest && (err instanceof ByokQuotaExhaustedError || isQuotaOrRateLimitError(err))) {
-        return res.status(429).json({
-          byokQuotaExhausted: true,
-          error: "คีย์ฟรี BYOK ติดลิมิตชั่วคราว (429) คุณสามารถรอสักครู่หรือใช้ 1 เครดิตในแอปเพื่อดูคำอธิบายต่อได้ทันที",
-        });
-      }
-      if (isQuotaOrRateLimitError(err)) {
-        return res.status(429).json({
-          error: "เซิร์ฟเวอร์ AI หนาแน่นชั่วคราว กรุณาลองแตะใหม่อีกครั้งในอีกสักครู่ครับ",
-        });
-      }
+      const formatted = formatAiRouteError(
+        err,
+        "ไม่สามารถอธิบายคำศัพท์นี้ได้ชั่วคราว กรุณาลองแตะใหม่อีกครั้ง",
+        {
+          wasByokRequest,
+          byokQuotaMessage:
+            "คีย์ฟรี BYOK ติดลิมิตชั่วคราว (429) คุณสามารถรอสักครู่หรือใช้ 1 เครดิตในแอปเพื่อดูคำอธิบายต่อได้ทันที",
+        }
+      );
       console.error("[Karaoke Explain-Word] Error:", err?.message || err);
-      return res.status(500).json({
-        error: err?.message || "ไม่สามารถอธิบายคำศัพท์นี้ได้ชั่วคราว กรุณาลองแตะใหม่อีกครั้ง",
-      });
+      return res.status(formatted.status).json(formatted.payload);
     }
   });
 }

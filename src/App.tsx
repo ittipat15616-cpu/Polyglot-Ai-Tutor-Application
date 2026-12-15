@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Book, BookOpen, BookMarked, Video, Pencil, Layers, FileSignature, UserCircle, Sparkles, Clock, Phone, Library, MessageSquare, Download, Gamepad2, Bot, LogOut, ZoomIn, ZoomOut, Timer, Shield, Calendar, Captions, Smartphone, Music, Newspaper, ChevronLeft, ChevronRight, Languages } from 'lucide-react';
+import { Book, BookOpen, BookMarked, Video, Pencil, Layers, FileSignature, UserCircle, Sparkles, Clock, Phone, Library, MessageSquare, Download, Gamepad2, Bot, LogOut, ZoomIn, ZoomOut, Timer, Shield, Calendar, Captions, Smartphone, Music, Film, Newspaper, ChevronLeft, ChevronRight, Languages, Users, ClipboardCheck, Crop } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import LoginArea, { UserProfile } from './components/LoginArea';
 import LessonsArea from './components/LessonsArea';
@@ -8,6 +8,7 @@ import ExercisesArea from './components/ExercisesArea';
 import FlashcardsArea from './components/FlashcardsArea';
 import ExamsArea from './components/ExamsArea';
 import MockTestsTabArea from './components/MockTestsTabArea';
+import CinemaArea from './components/cinema/CinemaArea';
 import KaraokeArea from './components/karaoke/KaraokeArea';
 import ReadingArea from './components/reading/ReadingArea';
 import StudyHubArea from './components/wordbook/StudyHubArea';
@@ -28,7 +29,15 @@ import {
   hasVisitedTutorialTab,
   markTutorialTabVisited,
 } from './utils/tutorialContext';
-import { initAuth, logout, listenToUserSession } from './firebase';
+import { auth, initAuth, logout, listenToUserSession } from './firebase';
+import { CommunityHubArea } from './components/community/CommunityHubArea';
+import { PlacementTestArea } from './components/placement/PlacementTestArea';
+import { PlacementWelcomeModal } from './components/placement/PlacementWelcomeModal';
+import {
+  dismissPlacementWelcome,
+  hasAnyLocalPlacementAttempt,
+  isPlacementWelcomeDismissed,
+} from './services/placementService';
 import SubscriptionModal from './components/SubscriptionModal';
 import ByokModal from './components/ByokModal';
 import { loadUserSubscription, getTotalCredits, clearSubscriptionCache } from './services/subscriptionService';
@@ -59,17 +68,23 @@ import {
   syncWordbookWithFirestore,
 } from './services/wordbookService';
 import {
-  resetMistakeMemoryCache,
-  syncMistakesWithFirestore,
-} from './services/mistakeService';
-import {
   resetReadingMemoryCache,
   syncCustomArticlesWithFirestore,
   syncReadingProgressWithFirestore,
 } from './services/readingService';
+import LegalCenterModal from './components/LegalCenterModal';
+import ScreenSnipTranslator from './components/snip/ScreenSnipTranslator';
+import NotificationCenterModal from './components/NotificationCenterModal';
+import GeminiAiGuideWidget from './components/guide/GeminiAiGuideWidget';
+import {
+  AnalyticsFeatureKey,
+  installGlobalErrorListeners,
+  trackFunnelEvent,
+} from './services/telemetryService';
 
 const NAV_ITEMS = [
   { id: 'call',       icon: Video,          label: 'วิดีโอคอล'    },
+  { id: 'placement',  icon: ClipboardCheck, label: 'วัดระดับภาษา' },
   { id: 'lessons',    icon: Library,        label: 'คลังคำศัพท์' },
   { id: 'flashcards', icon: BookOpen,       label: 'แฟลชการ์ด'    },
   { id: 'vocab',      icon: Pencil,         label: 'คัดศัพท์'     },
@@ -79,9 +94,11 @@ const NAV_ITEMS = [
   { id: 'exercises',  icon: Book,           label: 'บทเรียน'      },
   { id: 'exams',      icon: Layers,         label: 'ข้อสอบ'       },
   { id: 'mocktests',  icon: Clock,          label: 'จำลองสอบ'     },
+  { id: 'cinema',     icon: Film,           label: 'โรงหนังภาษา'  },
   { id: 'karaoke',    icon: Music,          label: 'คาราโอเกะ'    },
   { id: 'reading',    icon: Newspaper,      label: 'อ่านเรื่องสั้น' },
   { id: 'study_hub',  icon: BookMarked,     label: 'สมุดเรียน'    },
+  { id: 'community',  icon: Users,          label: 'ชุมชน'       },
   { id: 'contact',    icon: Phone,          label: 'ติดต่อ'     },
 ];
 
@@ -110,7 +127,39 @@ function RealtimeClock() {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('call');
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'placement') return 'placement';
+      if (params.get('tab') === 'vocab_games' || params.get('gameRoom')) return 'vocab_games';
+      if (params.get('tab') === 'cinema') return 'cinema';
+      if (params.get('tab') === 'karaoke' || params.get('karaokeRoom')) return 'karaoke';
+      if (params.get('tab') === 'community' || params.get('room')) return 'community';
+    }
+    return 'call';
+  });
+  const [showPlacementWelcome, setShowPlacementWelcome] = useState(false);
+  const [initialCommunityRoomCode, setInitialCommunityRoomCode] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const code = new URLSearchParams(window.location.search).get('room');
+      return code ? code.trim().toUpperCase().slice(0, 12) : null;
+    }
+    return null;
+  });
+  const [initialGameRoomCode, setInitialGameRoomCode] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const code = new URLSearchParams(window.location.search).get('gameRoom');
+      return code ? code.trim().toUpperCase().slice(0, 12) : null;
+    }
+    return null;
+  });
+  const [initialKaraokeRoomCode, setInitialKaraokeRoomCode] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const code = new URLSearchParams(window.location.search).get('karaokeRoom');
+      return code ? code.trim().toUpperCase().slice(0, 12) : null;
+    }
+    return null;
+  });
   const [activeLang, setActiveLang] = useState<'EN' | 'CN' | 'TH'>('EN');
   const [askWord, setAskWord] = useState<string | null>(null);
   const [askPdfUrl, setAskPdfUrl] = useState<string | null>(null);
@@ -130,6 +179,7 @@ export default function App() {
   const [mobileCamOpenTrigger, setMobileCamOpenTrigger] = useState(0);
   const [isMobileCamActive, setIsMobileCamActive] = useState(false);
   const [showStandaloneSubtitles, setShowStandaloneSubtitles] = useState(false);
+  const [snipOpenTrigger, setSnipOpenTrigger] = useState(0);
   const navScrollRef = useRef<HTMLDivElement | null>(null);
   const [navCanScrollLeft, setNavCanScrollLeft] = useState(false);
   const [navCanScrollRight, setNavCanScrollRight] = useState(false);
@@ -233,10 +283,40 @@ export default function App() {
   }, [loginPromptState]);
 
   useEffect(() => {
+    installGlobalErrorListeners();
+    trackFunnelEvent('visit');
+  }, []);
+
+  useEffect(() => {
+    if (!hasStarted) return;
+    const featureMap: Record<string, AnalyticsFeatureKey> = {
+      call: 'call',
+      cinema: 'cinema',
+      karaoke: 'karaoke',
+      mocktests: 'mocktests',
+      reading: 'reading',
+      study_hub: 'wordbook',
+      translate: 'translate',
+      lessons: 'lessons',
+      flashcards: 'flashcards',
+      vocab: 'vocab',
+      vocab_exam: 'vocab',
+      vocab_games: 'vocab',
+      exams: 'exams',
+      exercises: 'exams',
+    };
+    const mapped = featureMap[activeTab];
+    if (mapped) {
+      trackFunnelEvent('feature_use', mapped);
+    }
+  }, [activeTab, hasStarted]);
+
+  useEffect(() => {
     let sessionUnsubscribe: (() => void) | undefined;
     
     const unsubscribe = initAuth(
       (user) => {
+        trackFunnelEvent('login');
         setCurrentUser({
           uid: user.uid,
           name: user.displayName || user.email?.split('@')[0] || 'User',
@@ -249,10 +329,8 @@ export default function App() {
         });
         syncByokDailyUsageWithFirestore().catch(() => {});
         resetWordbookMemoryCache();
-        resetMistakeMemoryCache();
         resetReadingMemoryCache();
         syncWordbookWithFirestore(true).catch((e) => console.warn('Sync wordbook:', e));
-        syncMistakesWithFirestore(true).catch((e) => console.warn('Sync mistakes:', e));
         syncReadingProgressWithFirestore(true).catch((e) => console.warn('Sync reading:', e));
         syncCustomArticlesWithFirestore(true).catch((e) => console.warn('Sync custom reading:', e));
         
@@ -271,7 +349,6 @@ export default function App() {
         clearLocalByokSession();
         setHasByok(false);
         resetWordbookMemoryCache();
-        resetMistakeMemoryCache();
         resetReadingMemoryCache();
         if (sessionUnsubscribe) {
           sessionUnsubscribe();
@@ -408,15 +485,55 @@ export default function App() {
   const isSuperAdmin = isSuperAdminEmail(currentUser?.email);
   const isAdmin = isAdminEmail(currentUser?.email);
 
-  // For Super Admin (Owner - ittipat15616@gmail.com):
-  // Simulate the exact restrictions of the selected plan!
-  // Tab 'admin' is always accessible so Owner is never locked out of backend settings.
-  // When Owner simulates FREE, Mock Tests and English exercises/exams WILL be locked, exactly like a real user!
-  const isTabLocked = activeTab !== 'admin' && (
-    isSuperAdmin
-      ? (!isTabAllowedByTier || !isLanguageAllowedForFree)
-      : (!isAdmin && (!isTabAllowedByTier || !isLanguageAllowedForFree))
-  );
+  // For Super Admin (Owner): simulate exact restrictions of selected tier in Owner Simulator.
+  // Regular admins retain full access; normal users unlock via any paid plan, Testing trial, or lifetimeAllPages.
+  const canAccessPremiumPages = isSuperAdmin ? hasFullPageAccess : (isAdmin || hasFullPageAccess);
+
+  const isNavTabLocked = (tabId: string) => {
+    if (tabId === 'admin' || tabId === 'placement') return false;
+    const tabAllowed = hasLifetimeAllPages || currentTierConfig.allowedTabs.includes(tabId);
+    const langAllowed = hasFullPageAccess || activeLang === 'CN' || (tabId !== 'exercises' && tabId !== 'exams');
+    return isSuperAdmin ? (!tabAllowed || !langAllowed) : (!isAdmin && (!tabAllowed || !langAllowed));
+  };
+
+  // One-time dismissible first-visit Welcome Card inviting new learners to the free 30-question placement pre-test
+  useEffect(() => {
+    if (
+      !hasStarted ||
+      activeTab === 'placement' ||
+      showInstallPrompt ||
+      showLogin ||
+      isTutorialActive ||
+      showSubModal ||
+      showByokModal ||
+      isPlacementWelcomeDismissed() ||
+      hasAnyLocalPlacementAttempt(currentUser?.uid)
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (
+        !isPlacementWelcomeDismissed() &&
+        !hasAnyLocalPlacementAttempt(currentUser?.uid)
+      ) {
+        setShowPlacementWelcome(true);
+      }
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hasStarted,
+    activeTab,
+    showInstallPrompt,
+    showLogin,
+    isTutorialActive,
+    showSubModal,
+    showByokModal,
+    currentUser?.uid,
+  ]);
+
+  const isTabLocked = isNavTabLocked(activeTab);
 
   // Subtle 10-second glow nudge on first visit to each tab (no auto-popup ever)
   useEffect(() => {
@@ -696,6 +813,76 @@ export default function App() {
             ))}
           </div>
 
+          {/* Top-Bar Gemini AI Guide Trigger & Live Overlay */}
+          <GeminiAiGuideWidget
+            currentUser={currentUser}
+            subscription={subState}
+            hasByok={hasByok}
+            activeTab={activeTab}
+            activeLang={activeLang}
+            dueWordbookCount={dueWordbookCount}
+            openModals={[
+              ...(showLearningPlan ? ['learning_plan'] : []),
+              ...(showSubModal ? ['subscription'] : []),
+              ...(showByokModal ? ['byok'] : []),
+              ...(isTutorialActive ? ['tutorial'] : []),
+              ...(showStandaloneSubtitles ? ['standalone_subtitles'] : []),
+            ]}
+            onRequestLogin={handleRequestLogin}
+            onOpenSubscription={(tab) => {
+              setSubModalTab(tab === 'lifetime' ? 'lifetime' : tab === 'credits' ? 'topup' : 'tiers');
+              setShowSubModal(true);
+            }}
+            onOpenByok={() => setShowByokModal(true)}
+            onSubscriptionUpdated={(next) => {
+              setSubState({ ...next });
+              window.dispatchEvent(new CustomEvent('subscription_updated', { detail: next }));
+            }}
+            onNavigateTab={(tabId) => {
+              if (tabId === 'admin') {
+                return { ok: false, message: 'ไม่อนุญาตให้สั่งเปิดหน้าผู้ดูแลระบบผ่านผู้ช่วยผู้ใช้ทั่วไป' };
+              }
+              setActiveTab(tabId);
+              return { ok: true, message: `สลับไปยังหน้า ${tabId} เรียบร้อยแล้ว` };
+            }}
+            onSwitchLanguage={(lang) => {
+              handleLanguageSelect(lang);
+              return { ok: true, message: `สลับภาษาเป็น ${lang === 'CN' ? 'ภาษาจีน (CN)' : 'ภาษาอังกฤษ (EN)'} แล้ว` };
+            }}
+            onOpenModal={(modal) => {
+              if (modal === 'learning_plan') {
+                setShowLearningPlan(true);
+                return { ok: true, message: 'เปิดหน้าต่างวางแผนการเรียนแล้ว' };
+              }
+              if (modal === 'subscription') {
+                setSubModalTab('tiers');
+                setShowSubModal(true);
+                return { ok: true, message: 'เปิดหน้าต่างแพ็กเกจและเครดิตแล้ว' };
+              }
+              if (modal === 'byok') {
+                setShowByokModal(true);
+                return { ok: true, message: 'เปิดหน้าตั้งค่า API Key (BYOK) แล้ว' };
+              }
+              if (modal === 'tutorial') {
+                setIsTutorialActive(true);
+                return { ok: true, message: 'เปิดคู่มือแนะนำการใช้งานแล้ว' };
+              }
+              if (modal === 'standalone_subtitles') {
+                setShowStandaloneSubtitles(true);
+                return { ok: true, message: 'เปิดหน้าต่างใส่ซับวิดีโอแล้ว' };
+              }
+              if (modal === 'close_all') {
+                setShowLearningPlan(false);
+                setShowSubModal(false);
+                setShowByokModal(false);
+                setIsTutorialActive(false);
+                setShowStandaloneSubtitles(false);
+                return { ok: true, message: 'ปิดหน้าต่างทั้งหมดแล้ว' };
+              }
+              return { ok: false, message: `ไม่รู้จักหน้าต่าง ${modal}` };
+            }}
+          />
+
           {/* Learning Plan Button */}
           <button 
             id="btn-study-plan"
@@ -780,11 +967,54 @@ export default function App() {
               <span className="hidden sm:inline">ใส่ซับวิดีโอ</span>
               <span className="sm:hidden">ใส่ซับ</span>
             </button>
+
+            {/* Box/Lasso-to-Translate Trigger in Top Header (Locked with professional notice on Exam/Mock Test tabs) */}
+            {(() => {
+              const isSnipExamLocked = ['placement', 'mocktests', 'vocab_exam'].includes(activeTab);
+              return (
+                <button
+                  id="btn-screen-snip-translate"
+                  type="button"
+                  data-snip-ui="true"
+                  onClick={() => setSnipOpenTrigger((n) => n + 1)}
+                  className={`flex items-center gap-1.5 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-xl transition-all whitespace-nowrap shrink-0 shadow-sm cursor-pointer ${
+                    isSnipExamLocked
+                      ? 'bg-slate-100 hover:bg-amber-50 text-slate-500 hover:text-amber-700 border border-slate-200 hover:border-amber-300'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white'
+                  }`}
+                  title={
+                    isSnipExamLocked
+                      ? 'ปิดใช้งานชั่วคราวในหน้าจำลองสอบและหน้าทดสอบ เพื่อวัดความรู้ความสามารถที่แท้จริง'
+                      : 'วาดกรอบหรือวงคำเพื่อสกัดข้อความและแปลฟรีทันทีจากหน้าจอ (Alt+T)'
+                  }
+                >
+                  {isSnipExamLocked ? (
+                    <Lock size={13} className="text-amber-600" />
+                  ) : (
+                    <Crop size={14} className="text-sky-100" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isSnipExamLocked ? 'ล็อกแปลกรอบ' : 'วาดกรอบแปล'}
+                  </span>
+                  <span className="sm:hidden">{isSnipExamLocked ? 'ล็อกแปล' : 'แปลกรอบ'}</span>
+                </button>
+              );
+            })()}
           </div>
 
           {/* Auth */}
           {currentUser ? (
             <div className="flex items-center gap-2">
+              <NotificationCenterModal
+                user={currentUser}
+                subscription={subState}
+                dueWordbookCount={dueWordbookCount}
+                onOpenSubscription={() => {
+                  setSubModalTab('tiers');
+                  setShowSubModal(true);
+                }}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+              />
               <div className="flex items-center gap-2 text-xs font-semibold px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-700 shadow-xs">
                 {currentUser.photoURL ? (
                   <img
@@ -833,44 +1063,107 @@ export default function App() {
       </header>
 
       {/* ── MAIN ── */}
-      <main className="flex-1 overflow-y-auto w-full pb-20 md:pb-0">
-        <div className="max-w-5xl mx-auto p-4 md:p-6 w-full flex flex-col min-h-full">
+      <main
+        className={`flex-1 w-full pb-20 md:pb-0 ${
+          activeTab === 'karaoke' ? 'overflow-hidden' : 'overflow-y-auto'
+        }`}
+      >
+        <div
+          className={`mx-auto w-full flex flex-col ${
+            activeTab === 'karaoke'
+              ? 'max-w-7xl p-2 sm:p-3 md:p-4 h-full overflow-hidden'
+              : activeTab === 'cinema'
+              ? 'max-w-7xl p-2 sm:p-4 md:p-6 min-h-full'
+              : 'max-w-5xl p-4 md:p-6 min-h-full'
+          }`}
+        >
           {isTabLocked ? (
             /* Locked Tab Overlay */
-            <div className="flex-1 flex flex-col items-center justify-center p-8 bg-white/80 backdrop-blur-md rounded-3xl border border-slate-200 text-center shadow-lg my-auto">
-              <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-3xl flex items-center justify-center mb-4 shadow-inner">
-                <Lock size={32} />
-              </div>
-              <h2 className="text-2xl font-black text-slate-800 mb-2">
-                {!isLanguageAllowedForFree
-                  ? 'บทเรียนและข้อสอบภาษาอังกฤษเปิดให้เฉพาะสมาชิก'
-                  : 'ปลดล็อคฟีเจอร์นี้ด้วยแพ็กเกจสมาชิก'}
-              </h2>
-              <p className="text-sm text-slate-600 max-w-md mb-6 leading-relaxed">
-                {!isLanguageAllowedForFree
-                  ? 'แพ็กเกจฟรีใช้งานได้เฉพาะบทเรียนและข้อสอบภาษาจีน (CN) เท่านั้น อัปเกรดแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือเลือกปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท) เพื่อเข้าถึงเนื้อหาภาษาอังกฤษครบทั้งหมด'
-                  : 'ฟีเจอร์นี้เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือผู้ถือสิทธิ์ปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)'}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3">
-                <button
-                  onClick={() => { setSubModalTab('tiers'); setShowSubModal(true); }}
-                  className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-lg hover:shadow-xl transition-all flex items-center gap-2 hover:scale-105 cursor-pointer"
-                >
-                  <Crown size={18} /> ดูแพ็กเกจรายเดือน / รายปี
-                </button>
-                <button
-                  onClick={() => { setSubModalTab('lifetime'); setShowSubModal(true); }}
-                  className="px-5 py-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded-2xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles size={16} /> ดูแพ็กเกจตลอดชีพ
-                </button>
-              </div>
-            </div>
+            (() => {
+              const lockMeta = !isLanguageAllowedForFree
+                ? {
+                    title: 'บทเรียนและข้อสอบภาษาอังกฤษเปิดให้เฉพาะสมาชิก',
+                    desc: 'แพ็กเกจฟรีใช้งานได้เฉพาะบทเรียนและข้อสอบภาษาจีน (CN) เท่านั้น อัปเกรดแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือเลือกปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท) เพื่อเข้าถึงเนื้อหาภาษาอังกฤษครบทั้งหมด',
+                  }
+                : activeTab === 'cinema'
+                ? {
+                    title: 'โรงหนังภาษา (เรียนจากคลิปสั้น หนัง การ์ตูน & MP4) เปิดให้เฉพาะสมาชิก',
+                    desc: 'ฝึกฟังและพูดตามคลิปภาพยนตร์ การ์ตูน TED-Ed และไฟล์ MP4 พร้อมบทพูดสองภาษา ไฮไลต์คำแบบเรียลไทม์ โหมดปิดซับทายความหมาย และแคชชุมชนดูฟรี อัปเกรดแพ็กเกจ (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                  }
+                : activeTab === 'karaoke'
+                ? {
+                    title: 'คาราโอเกะฝึกภาษา (แปลเพลง YouTube & ซิงก์เนื้อร้อง) เปิดให้เฉพาะสมาชิก',
+                    desc: 'ฝึกฟังและร้องตามเพลงจีน–อังกฤษพร้อมคำแปลไทย พินอิน และคลิกอธิบายคำศัพท์รายคำ อัปเกรดแพ็กเกจ (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท) เพื่อใช้งานทันที',
+                  }
+                : activeTab === 'reading'
+                ? {
+                    title: 'อ่านข่าว & เรื่องสั้นพร้อม AI วิเคราะห์บทความ เปิดให้เฉพาะสมาชิก',
+                    desc: 'ฝึกอ่านบทความภาษาจีนและอังกฤษพร้อมเสียงอ่าน คำแปลทีละประโยค ควิซทบทวน และวางบทความส่วนตัวให้ AI วิเคราะห์ได้ไม่สะดุด อัปเกรดแพ็กเกจ (เริ่มต้น 69 บาท) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                  }
+                : activeTab === 'study_hub'
+                ? {
+                    title: 'สมุดคำศัพท์ SRS & ประวัติการเรียน เปิดให้เฉพาะสมาชิก',
+                    desc: 'ทบทวนคำศัพท์ที่บันทึกไว้ด้วยระบบ SRS ย้อนดูประวัติวิดีโอคอล และดาวน์โหลดสรุปการเรียนทั้งหมด — ระบบยังคงบันทึกประวัติและคำศัพท์ของคุณไว้เบื้องหลังตามปกติ และจะแสดงครบทั้งหมดทันทีเมื่ออัปเกรดแพ็กเกจ (เริ่มต้น 69 บาท) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                  }
+                : activeTab === 'mocktests'
+                ? {
+                    title: 'ระบบจำลองสอบเสมือนจริง (HSK & IELTS Mock Tests) เปิดให้เฉพาะสมาชิก',
+                    desc: 'ฝึกทำข้อสอบจับเวลาเสมือนจริงครบทุกทักษะพร้อมระบบตรวจคะแนน AI อัปเกรดแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                  }
+                : {
+                    title: 'ปลดล็อกฟีเจอร์นี้ด้วยแพ็กเกจสมาชิก',
+                    desc: 'ฟีเจอร์นี้เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือผู้ถือสิทธิ์ปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                  };
+
+              return (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 bg-white/85 backdrop-blur-md rounded-3xl border border-slate-200 text-center shadow-lg my-auto">
+                  <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-3xl flex items-center justify-center mb-4 shadow-inner">
+                    <Lock size={32} />
+                  </div>
+                  <h2 className="text-2xl font-black text-slate-800 mb-2 max-w-lg">
+                    {lockMeta.title}
+                  </h2>
+                  <p className="text-sm text-slate-600 max-w-md mb-6 leading-relaxed">
+                    {lockMeta.desc}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      onClick={() => { setSubModalTab('tiers'); setShowSubModal(true); }}
+                      className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-lg hover:shadow-xl transition-all flex items-center gap-2 hover:scale-105 cursor-pointer"
+                    >
+                      <Crown size={18} /> ดูแพ็กเกจรายเดือน / รายปี
+                    </button>
+                    <button
+                      onClick={() => { setSubModalTab('lifetime'); setShowSubModal(true); }}
+                      className="px-5 py-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded-2xl shadow-sm transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      <Sparkles size={16} /> ดูแพ็กเกจตลอดชีพ
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
           ) : (
             <AnimatePresence mode="wait">
+            {activeTab === 'placement' && (
+              <motion.div key={`placement_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full overflow-y-auto">
+                <PlacementTestArea
+                  activeLang={activeLang === 'CN' ? 'CN' : 'EN'}
+                  currentUserId={currentUser?.uid ?? null}
+                />
+              </motion.div>
+            )}
             {activeTab === 'lessons' && (
               <motion.div key={`lessons_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
-                <LessonsArea activeLang={activeLang} onAskAI={handleAskAI} />
+                <LessonsArea
+                  activeLang={activeLang}
+                  onAskAI={handleAskAI}
+                  hasFullPageAccess={canAccessPremiumPages}
+                  onOpenSubscription={(tab) => {
+                    setSubModalTab(tab || 'tiers');
+                    setShowSubModal(true);
+                  }}
+                />
               </motion.div>
             )}
             {activeTab === 'vocab' && (
@@ -890,12 +1183,24 @@ export default function App() {
             )}
             {activeTab === 'vocab_games' && (
               <motion.div key={`vocab_games_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
-                <VocabGamesArea activeLang={activeLang} />
+                <VocabGamesArea
+                  activeLang={activeLang}
+                  initialRoomCode={initialGameRoomCode}
+                  onConsumedInitialRoom={() => setInitialGameRoomCode(null)}
+                />
               </motion.div>
             )}
             {activeTab === 'translate' && (
               <motion.div key={`translate_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
-                <TranslatorArea activeLang={activeLang} onOpenByok={() => setShowByokModal(true)} />
+                <TranslatorArea
+                  activeLang={activeLang}
+                  onOpenByok={() => setShowByokModal(true)}
+                  hasFullPageAccess={canAccessPremiumPages}
+                  onOpenSubscription={(tab) => {
+                    setSubModalTab(tab || 'tiers');
+                    setShowSubModal(true);
+                  }}
+                />
               </motion.div>
             )}
             {activeTab === 'exercises' && (
@@ -918,10 +1223,23 @@ export default function App() {
                 />
               </motion.div>
             )}
+            {activeTab === 'cinema' && (
+              <div key={`cinema_${currentUser?.uid || 'guest'}`} className="h-full">
+                <CinemaArea
+                  activeLang={activeLang}
+                  onAskAI={handleAskAI}
+                  onNavigateTab={setActiveTab}
+                />
+              </div>
+            )}
             {activeTab === 'karaoke' && (
-              <motion.div key={`karaoke_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
-                <KaraokeArea activeLang={activeLang} />
-              </motion.div>
+              <div key={`karaoke_${currentUser?.uid || 'guest'}`} className="h-full">
+                <KaraokeArea
+                  activeLang={activeLang}
+                  initialRoomCode={initialKaraokeRoomCode}
+                  onConsumedInitialRoom={() => setInitialKaraokeRoomCode(null)}
+                />
+              </div>
             )}
             {activeTab === 'reading' && (
               <motion.div key={`reading_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
@@ -931,6 +1249,31 @@ export default function App() {
             {activeTab === 'study_hub' && (
               <motion.div key={`study_hub_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
                 <StudyHubArea activeLang={activeLang} userName={currentUser?.name} onNavigateTab={setActiveTab} onAskAI={handleAskAI} />
+              </motion.div>
+            )}
+            {activeTab === 'community' && (
+              <motion.div key={`community_${currentUser?.uid || 'guest'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22 }} className="h-full">
+                <CommunityHubArea
+                  currentUser={auth.currentUser}
+                  activeLang={activeLang === 'CN' ? 'CN' : 'EN'}
+                  onRequestLogin={handleRequestLogin}
+                  initialRoomCode={initialCommunityRoomCode}
+                  onConsumedInitialRoom={() => setInitialCommunityRoomCode(null)}
+                  onJoinRoomInvite={(roomMode, roomCode) => {
+                    const cleanCode = roomCode.trim().toUpperCase();
+                    if (!cleanCode) return;
+                    if (roomMode === 'karaoke_duet') {
+                      setInitialKaraokeRoomCode(cleanCode);
+                      setActiveTab('karaoke');
+                    } else if (roomMode === 'game_arena') {
+                      setInitialGameRoomCode(cleanCode);
+                      setActiveTab('vocab_games');
+                    } else {
+                      setInitialCommunityRoomCode(cleanCode);
+                      setActiveTab('community');
+                    }
+                  }}
+                />
               </motion.div>
             )}
             {activeTab === 'contact' && (
@@ -954,6 +1297,7 @@ export default function App() {
               clearAskWord={() => setAskWord(null)}
               askPdfUrl={askPdfUrl}
               clearAskPdfUrl={() => setAskPdfUrl(null)}
+              hasFullPageAccess={canAccessPremiumPages}
               onOpenSubscription={(tab) => {
                 setSubModalTab(tab || 'tiers');
                 setShowSubModal(true);
@@ -1000,6 +1344,7 @@ export default function App() {
               ...(isAdminEmail(currentUser?.email) ? [{ id: 'admin', icon: Shield, label: 'หลังบ้าน' }] : [])
             ].map(({ id, icon: Icon, label }) => {
               const active = activeTab === id;
+              const lockedNav = isNavTabLocked(id);
               return (
                 <button
                   key={id}
@@ -1022,14 +1367,21 @@ export default function App() {
                   )}
                   <div className="relative z-10">
                     <Icon size={20} strokeWidth={active ? 2.5 : 1.8} />
-                    {id === 'study_hub' && dueWordbookCount > 0 && (
+                    {lockedNav ? (
+                      <span
+                        className="absolute -top-1.5 -right-2 w-4 h-4 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shadow-2xs"
+                        title="สำหรับสมาชิก (เริ่มต้น 69฿)"
+                      >
+                        <Lock size={9} strokeWidth={2.5} />
+                      </span>
+                    ) : id === 'study_hub' && dueWordbookCount > 0 ? (
                       <span
                         className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center tabular-nums shadow-xs"
                         title={`มีคำศัพท์ถึงกำหนดทบทวนวันนี้ ${dueWordbookCount} คำ`}
                       >
                         {dueWordbookCount > 99 ? '99+' : dueWordbookCount}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <span className="text-[10px] font-bold tracking-tight relative z-10 leading-none">{label}</span>
                 </button>
@@ -1092,6 +1444,42 @@ export default function App() {
         onClose={() => setShowByokModal(false)}
         subState={subState}
         onKeyUpdated={() => setHasByok(hasActiveByokKey())}
+      />
+
+      {/* One-time First-Visit Placement Pre-Test Welcome Card */}
+      <PlacementWelcomeModal
+        isOpen={showPlacementWelcome}
+        activeLang={activeLang === 'CN' ? 'CN' : 'EN'}
+        onStartPlacement={(lang) => {
+          dismissPlacementWelcome();
+          setShowPlacementWelcome(false);
+          if (lang === 'EN' || lang === 'CN') {
+            setActiveLang(lang);
+          }
+          setActiveTab('placement');
+        }}
+        onDismiss={() => {
+          dismissPlacementWelcome();
+          setShowPlacementWelcome(false);
+        }}
+      />
+
+      {/* One-time First-Visit Placement Pre-Test Welcome Card */}
+      <PlacementWelcomeModal
+        isOpen={showPlacementWelcome}
+        activeLang={activeLang === 'CN' ? 'CN' : 'EN'}
+        onStartPlacement={(lang) => {
+          dismissPlacementWelcome();
+          setShowPlacementWelcome(false);
+          if (lang === 'EN' || lang === 'CN') {
+            setActiveLang(lang);
+          }
+          setActiveTab('placement');
+        }}
+        onDismiss={() => {
+          dismissPlacementWelcome();
+          setShowPlacementWelcome(false);
+        }}
       />
 
       {/* Welcome Screen Overlay */}
@@ -1166,6 +1554,25 @@ export default function App() {
       <StandaloneSubtitleModal
         isOpen={showStandaloneSubtitles}
         onClose={() => setShowStandaloneSubtitles(false)}
+      />
+
+      {/* Global Box-to-Translate Overlay (Triggered from Top Header / Alt+T; auto-hidden on exam tabs) */}
+      <ScreenSnipTranslator
+        activeTab={activeTab}
+        activeLang={activeLang}
+        hasStarted={hasStarted}
+        openTrigger={snipOpenTrigger}
+      />
+
+      {/* Legal, PDPA Privacy, Refund Policy & Instant Account Deletion Center */}
+      <LegalCenterModal
+        onAccountDeleted={() => {
+          clearSubscriptionCache();
+          clearLocalByokSession();
+          setHasByok(false);
+          setSubState(null);
+          setCurrentUser(null);
+        }}
       />
     </div>
   );

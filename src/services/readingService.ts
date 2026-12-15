@@ -239,6 +239,7 @@ export async function analyzeCustomArticleWithAI(params: {
   story?: ReadingStory;
   error?: string;
   isQuota429?: boolean;
+  isServiceUnavailable503?: boolean;
   byokInvalidKey?: boolean;
   authRequired?: boolean;
   subscription?: any;
@@ -260,15 +261,20 @@ export async function analyzeCustomArticleWithAI(params: {
     const errText = String(data?.error || 'ไม่สามารถวิเคราะห์บทความได้ในขณะนี้');
     const byokInvalidKey = Boolean(data?.byokInvalidKey);
     const authRequired = Boolean(data?.authRequired || (res.status === 401 && !byokInvalidKey));
+    const isServiceUnavailable503 = Boolean(
+      data?.serviceUnavailable || data?.timedOut || res.status === 503 || res.status === 504
+    );
     const is429 =
-      res.status === 429 ||
-      Boolean(data?.byokQuotaExhausted) ||
-      errText.includes('429') ||
-      errText.toLowerCase().includes('quota') ||
-      errText.toLowerCase().includes('resource_exhausted');
+      !isServiceUnavailable503 &&
+      (res.status === 429 ||
+        Boolean(data?.byokQuotaExhausted) ||
+        errText.includes('429') ||
+        errText.toLowerCase().includes('quota') ||
+        errText.toLowerCase().includes('resource_exhausted'));
     return {
       error: errText,
       isQuota429: is429,
+      isServiceUnavailable503,
       byokInvalidKey,
       authRequired,
       subscription: data?.subscription,

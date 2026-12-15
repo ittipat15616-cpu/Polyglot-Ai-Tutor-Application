@@ -476,11 +476,11 @@ export default function SentenceShadowingPanel({
       const latestQuota = getByokQuotaStatus('shadowing_analyze');
       if (latestQuota.hasKey && latestQuota.remaining <= 0) {
         setInfoMsg(
-          `อัดเสียงสำเร็จ! กด "ฟังเสียงของฉัน" เทียบกับต้นฉบับได้ฟรีไม่อั้น (สิทธิ์ AI วิเคราะห์เสียงครบ ${BYOK_DAILY_LIMITS.shadowing_analyze}/${BYOK_DAILY_LIMITS.shadowing_analyze} วันนี้แล้ว รีเซ็ต ${getResetTimeLabelThai()})`
+          `อัดเสียงสำเร็จ! กด "ฟังเสียงของฉัน" เทียบกับต้นฉบับได้ฟรีไม่อั้น (สิทธิ์ AI วิเคราะห์เสียงครบ ${BYOK_DAILY_LIMITS.shadowing_analyze}/${BYOK_DAILY_LIMITS.shadowing_analyze} ${latestQuota.currentCycleNounThai}แล้ว รีเซ็ต ${latestQuota.nextResetLabelThai})`
         );
       } else {
         setInfoMsg(
-          `อัดเสียงสำเร็จ! กด "ฟังเสียงของฉัน" เทียบต้นฉบับได้เลย (หากเชื่อมคีย์ฟรี BYOK จะให้ AI ฟังและตรวจการออกเสียงให้อัตโนมัติฟรี ${BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง/วัน)`
+          `อัดเสียงสำเร็จ! กด "ฟังเสียงของฉัน" เทียบต้นฉบับได้เลย (หากเชื่อมคีย์ฟรี BYOK จะให้ AI ฟังและตรวจการออกเสียงให้อัตโนมัติฟรี ${BYOK_DAILY_LIMITS.shadowing_analyze} ครั้ง/${latestQuota.perCycleUnitThai})`
         );
       }
       return;
@@ -552,6 +552,10 @@ export default function SentenceShadowingPanel({
         if (res.status === 401 && !data?.byokInvalidKey) {
           setNeedsLoginPrompt(true);
           setErrorMsg(data?.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI วิเคราะห์เสียงพูดครับ');
+          return;
+        }
+        if (!paidWithCredits && (res.status === 503 || res.status === 504 || data?.serviceUnavailable || data?.timedOut)) {
+          setFallbackModalReason('byok_google_503');
           return;
         }
         if (!paidWithCredits && (res.status === 429 || data?.byokQuotaExhausted || data?.byokInvalidKey)) {
@@ -1407,6 +1411,13 @@ export default function SentenceShadowingPanel({
           setFallbackModalReason(null);
           if (rec) {
             await executeShadowingAiAnalysis(sessionIdRef.current, rec.blob, rec.mimeType, true);
+          }
+        }}
+        onRetryByok={async () => {
+          const rec = recordedBlobRef.current;
+          setFallbackModalReason(null);
+          if (rec) {
+            await executeShadowingAiAnalysis(sessionIdRef.current, rec.blob, rec.mimeType, false);
           }
         }}
       />

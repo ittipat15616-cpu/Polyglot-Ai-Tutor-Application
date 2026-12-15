@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Maximize2, X, Headphones, FileText, Edit3, M
 import { getFirebaseStorageUrl } from '../utils/firebaseStorage';
 import DocumentGallery from './DocumentGallery';
 import PdfViewer from './PdfViewer';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 
 interface IeltsPracticeAreaProps {
   examId: string; // e.g. "IELTS_Mock_1"
@@ -195,15 +196,18 @@ export default function IeltsPracticeArea({ examId, skill, onBack }: IeltsPracti
               </div>
             </div>
 
-            {/* Mobile Exit Button on the top row */}
-            <button 
-              onClick={() => setIsFullscreen(false)} 
-              title="ออกเต็มจอ"
-              className="md:hidden flex items-center gap-1.5 px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold text-xs border border-rose-200 shadow-xs transition-colors shrink-0"
-            >
-              <X size={16} />
-              <span>ออกเต็มจอ</span>
-            </button>
+            {/* Mobile Actions on top row */}
+            <div className="md:hidden flex items-center gap-1.5 shrink-0">
+              <FullscreenSnipButton variant="light" />
+              <button 
+                onClick={() => setIsFullscreen(false)} 
+                title="ออกเต็มจอ"
+                className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold text-xs border border-rose-200 shadow-xs transition-colors shrink-0"
+              >
+                <X size={16} />
+                <span>ออกเต็มจอ</span>
+              </button>
+            </div>
           </div>
 
           {hasAudio && (
@@ -212,8 +216,9 @@ export default function IeltsPracticeArea({ examId, skill, onBack }: IeltsPracti
             </div>
           )}
 
-          {/* Desktop Exit Button */}
+          {/* Desktop Actions */}
           <div className="hidden md:flex items-center gap-2 shrink-0">
+            <FullscreenSnipButton variant="light" />
             <button 
               onClick={() => setIsFullscreen(false)} 
               title="ออกเต็มจอ"

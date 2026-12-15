@@ -36,7 +36,7 @@ export default function IeltsMockTestResult({ examId, skill, resultData, usedByo
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-6">
               <Key size={14} className="text-emerald-600 shrink-0" />
               <span>
-                ตรวจข้อสอบด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK · 0 เครดิต) • สิทธิ์ตรวจข้อสอบวันนี้เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง
+                ตรวจข้อสอบด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK · 0 เครดิต) • สิทธิ์ตรวจข้อสอบ{byokQuota.currentCycleNounThai}เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง
               </span>
             </div>
           )}

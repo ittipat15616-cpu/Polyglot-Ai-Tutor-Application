@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Phone, Mail, MessageCircle, X, ExternalLink } from 'lucide-react';
+import { Phone, Mail, MessageCircle, ExternalLink, Shield, FileText, RotateCcw, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { openLegalModal } from './LegalCenterModal';
 
 export default function ContactArea() {
   const [showQR, setShowQR] = useState(false);
@@ -78,6 +79,48 @@ export default function ContactArea() {
               สแกน QR
             </div>
           </button>
+
+          {/* Legal & PDPA Center */}
+          <div className="mt-2 pt-5 border-t border-slate-200">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wide mb-3">
+              <Shield size={14} className="text-indigo-600" />
+              <span>เอกสารกฎหมาย ความเป็นส่วนตัว (PDPA) และบัญชีผู้ใช้</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => openLegalModal('privacy')}
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-xs font-bold text-slate-700 hover:text-indigo-700 transition-colors text-left"
+              >
+                <Shield size={14} className="shrink-0 text-indigo-500" />
+                <span className="truncate">ความเป็นส่วนตัว (PDPA)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalModal('terms')}
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-xs font-bold text-slate-700 hover:text-indigo-700 transition-colors text-left"
+              >
+                <FileText size={14} className="shrink-0 text-indigo-500" />
+                <span className="truncate">ข้อกำหนดการใช้งาน</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalModal('refund')}
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-xs font-bold text-slate-700 hover:text-indigo-700 transition-colors text-left"
+              >
+                <RotateCcw size={14} className="shrink-0 text-indigo-500" />
+                <span className="truncate">นโยบายการคืนเงิน</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openLegalModal('account')}
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50/70 hover:bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700 transition-colors text-left"
+              >
+                <Trash2 size={14} className="shrink-0 text-rose-500" />
+                <span className="truncate">จัดการ / ลบบัญชี</span>
+              </button>
+            </div>
+          </div>
 
         </div>
       </div>

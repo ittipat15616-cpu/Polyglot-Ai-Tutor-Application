@@ -112,6 +112,11 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
       }
     } catch (err: any) {
       if (err instanceof TranslatorAiError) {
+        if (!paidWithCredits && err.serviceUnavailable) {
+          setPendingTone(targetTone);
+          setFallbackModalReason('byok_google_503');
+          return;
+        }
         if (!paidWithCredits && (err.byokQuotaExhausted || err.byokInvalidKey)) {
           setPendingTone(targetTone);
           setFallbackModalReason('byok_google_429');
@@ -449,7 +454,7 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                   >
                     <Key size={14} />
-                    <span>เชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน)</span>
+                    <span>เชื่อมคีย์ฟรี BYOK (80 ครั้ง/รอบ)</span>
                   </button>
                 )}
               </div>
@@ -496,7 +501,7 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
                 </p>
                 {!hasByok && (
                   <p className="text-xs text-amber-700">
-                    ใช้สิทธิ์ BYOK ฟรีวันละ 150 ครั้ง หรือ 1 เครดิต/ครั้ง
+                    ใช้สิทธิ์ BYOK ฟรี 80 ครั้ง/รอบ หรือ 1 เครดิต/ครั้ง
                   </p>
                 )}
               </div>
@@ -596,6 +601,15 @@ export const NativePolishPanel: React.FC<NativePolishPanelProps> = ({
           setPendingTone(null);
           if (clean) {
             await executePolish(chosenTone, clean, true);
+          }
+        }}
+        onRetryByok={async () => {
+          const clean = inputText.trim();
+          const chosenTone = pendingTone || tone;
+          setFallbackModalReason(null);
+          setPendingTone(null);
+          if (clean) {
+            await executePolish(chosenTone, clean, false);
           }
         }}
       />

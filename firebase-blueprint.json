@@ -181,7 +181,7 @@
     },
     "KaraokeSongCache": {
       "title": "Karaoke Song Cache",
-      "description": "Global shared cache of resolved YouTube videos, synced LRC lines, Thai translations, Pinyin, and extracted vocabulary decks.",
+      "description": "Global shared cache of resolved YouTube videos, lyrics, Thai translations, multi-language readings/Pinyin, and extracted vocabulary decks.",
       "type": "object",
       "properties": {
         "songKey": { "type": "string", "maxLength": 128 },
@@ -190,12 +190,17 @@
         "alternativeVideoIds": { "type": "array" },
         "title": { "type": "string", "maxLength": 200 },
         "artist": { "type": "string", "maxLength": 200 },
-        "language": { "type": "string", "enum": ["en", "zh"] },
+        "language": { "type": "string", "pattern": "^[a-z]{2,12}$", "maxLength": 12 },
+        "languageLabel": { "type": "string", "maxLength": 40 },
         "difficulty": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
         "thumbnailUrl": { "type": "string", "maxLength": 400 },
         "durationSec": { "type": "number" },
         "isSynced": { "type": "boolean" },
-        "lrcSource": { "type": "string", "enum": ["lrclib", "manual", "plain"] },
+        "hasWordSync": { "type": "boolean" },
+        "lrcSource": { "type": "string", "enum": ["lrclib", "manual", "plain", "none"] },
+        "hasTranslation": { "type": "boolean" },
+        "hasReading": { "type": "boolean" },
+        "isPublishedToCommunity": { "type": "boolean" },
         "lines": { "type": "array" },
         "vocabDeck": { "type": "array" },
         "playCount": { "type": "number" },
@@ -207,7 +212,7 @@
     },
     "KaraokeFavorite": {
       "title": "Karaoke Favorite",
-      "description": "User bookmarked favorite karaoke song.",
+      "description": "User bookmarked favorite karaoke song (any language).",
       "type": "object",
       "properties": {
         "songKey": { "type": "string" },
@@ -215,7 +220,8 @@
         "videoId": { "type": "string" },
         "title": { "type": "string" },
         "artist": { "type": "string" },
-        "language": { "type": "string", "enum": ["en", "zh"] },
+        "language": { "type": "string", "pattern": "^[a-z]{2,12}$" },
+        "languageLabel": { "type": "string", "maxLength": 40 },
         "thumbnailUrl": { "type": "string" },
         "addedAt": { "type": "number" }
       },
@@ -223,7 +229,7 @@
     },
     "KaraokeHistory": {
       "title": "Karaoke History",
-      "description": "User recently sung karaoke songs and best gap-fill quiz scores.",
+      "description": "User recently sung karaoke songs and best gap-fill quiz scores (any language).",
       "type": "object",
       "properties": {
         "songKey": { "type": "string" },
@@ -231,7 +237,8 @@
         "videoId": { "type": "string" },
         "title": { "type": "string" },
         "artist": { "type": "string" },
-        "language": { "type": "string", "enum": ["en", "zh"] },
+        "language": { "type": "string", "pattern": "^[a-z]{2,12}$" },
+        "languageLabel": { "type": "string", "maxLength": 40 },
         "thumbnailUrl": { "type": "string" },
         "lastPlayedAt": { "type": "number" },
         "playCount": { "type": "number" },
@@ -251,21 +258,54 @@
       },
       "required": ["videoId", "offsetSec", "updatedAt"]
     },
+    "KaraokeUserOverride": {
+      "title": "Karaoke Personal Song & Timing Override",
+      "description": "Strictly owner-only per-account karaoke lyric edits, per-line timestamp adjustments, and private lyrics-only songs isolated from the shared community library.",
+      "type": "object",
+      "properties": {
+        "songKey": { "type": "string", "maxLength": 128 },
+        "curatedId": { "type": "string", "maxLength": 64 },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "artist": { "type": "string", "maxLength": 200 },
+        "language": { "type": "string", "pattern": "^[a-z]{2,12}$", "maxLength": 12 },
+        "languageLabel": { "type": "string", "maxLength": 40 },
+        "thumbnailUrl": { "type": "string", "maxLength": 400 },
+        "durationSec": { "type": "number" },
+        "isSynced": { "type": "boolean" },
+        "hasWordSync": { "type": "boolean" },
+        "lrcSource": { "type": "string", "enum": ["lrclib", "manual", "plain", "none"] },
+        "hasTranslation": { "type": "boolean" },
+        "hasReading": { "type": "boolean" },
+        "isPrivateSong": { "type": "boolean" },
+        "syncOffsetSec": { "type": "number" },
+        "lines": { "type": "array" },
+        "vocabDeck": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "createdByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["songKey", "videoId", "title", "artist", "language", "lines", "isSynced", "updatedAt"]
+    },
     "KaraokeCommunityIndex": {
       "title": "Karaoke Community Song Index",
-      "description": "Lightweight public listing of quality-checked YouTube karaoke songs translated by users so everyone can sing them for free.",
+      "description": "Lightweight public listing of quality-checked YouTube karaoke songs with Thai translation & reading so everyone can sing them for free across all languages.",
       "type": "object",
       "properties": {
         "songKey": { "type": "string", "maxLength": 128 },
         "videoId": { "type": "string", "maxLength": 32 },
         "title": { "type": "string", "maxLength": 200 },
         "artist": { "type": "string", "maxLength": 200 },
-        "language": { "type": "string", "enum": ["en", "zh"] },
+        "language": { "type": "string", "pattern": "^[a-z]{2,12}$", "maxLength": 12 },
+        "languageLabel": { "type": "string", "maxLength": 40 },
         "thumbnailUrl": { "type": "string", "maxLength": 400 },
         "durationSec": { "type": "number" },
         "lineCount": { "type": "number" },
         "vocabCount": { "type": "number" },
         "isSynced": { "type": "boolean" },
+        "hasWordSync": { "type": "boolean" },
+        "hasTranslation": { "type": "boolean" },
+        "hasReading": { "type": "boolean" },
         "isPublic": { "type": "boolean" },
         "playCount": { "type": "number" },
         "addedAt": { "type": "number" },
@@ -302,7 +342,7 @@
         "example": { "type": "string" },
         "exampleTh": { "type": "string" },
         "note": { "type": "string" },
-        "source": { "type": "string", "enum": ["lessons", "flashcards", "karaoke", "reading", "manual"] },
+        "source": { "type": "string", "enum": ["lessons", "flashcards", "cinema", "karaoke", "reading", "translator", "vocab_exam", "manual"] },
         "sourceLabel": { "type": "string" },
         "stage": { "type": "number" },
         "intervalDays": { "type": "number" },
@@ -432,6 +472,467 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "mode", "lang", "title", "startedAt", "endedAt", "durationSeconds", "participantSummary", "coveredTopics", "keywords", "transcript", "createdAt", "updatedAt"]
+    },
+    "KaraokeReport": {
+      "title": "Karaoke Community Song Report",
+      "description": "Server-validated user report / DMCA takedown request for a community karaoke song.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "songKey": { "type": "string", "maxLength": 128 },
+        "songTitle": { "type": "string", "maxLength": 200 },
+        "artist": { "type": "string", "maxLength": 160 },
+        "reason": { "type": "string", "enum": ["copyright", "inappropriate", "sync_error", "other"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterEmail": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "removed", "dismissed"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "number" },
+        "resolvedAt": { "type": "number" },
+        "resolvedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "songKey", "songTitle", "reason", "reporterUid", "status", "createdAt"]
+    },
+    "DailyAnalytics": {
+      "title": "Daily Aggregated Analytics Rollup",
+      "description": "Server-only daily funnel counters, feature popularity counts, and TTS/Karaoke service health rollups (1 doc per day, zero PII).",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "visits": { "type": "number" },
+        "signups_or_logins": { "type": "number" },
+        "feature_active": { "type": "number" },
+        "paywall_opened": { "type": "number" },
+        "payment_submitted": { "type": "number" },
+        "payment_succeeded": { "type": "number" },
+        "tts_edge_success": { "type": "number" },
+        "tts_fallback_used": { "type": "number" },
+        "karaoke_ok": { "type": "number" },
+        "karaoke_error": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["dateKey", "updatedAt"]
+    },
+    "SystemErrorLog": {
+      "title": "Deduplicated System Error Log",
+      "description": "Server-written deduplicated client, server, TTS, and karaoke error records for Admin monitoring.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "source": { "type": "string", "enum": ["client", "server", "tts", "karaoke"] },
+        "severity": { "type": "string", "enum": ["error", "warn"] },
+        "message": { "type": "string", "maxLength": 360 },
+        "route": { "type": "string", "maxLength": 160 },
+        "stack": { "type": "string", "maxLength": 600 },
+        "count": { "type": "number" },
+        "firstSeenAt": { "type": "number" },
+        "lastSeenAt": { "type": "number" },
+        "resolved": { "type": "boolean" },
+        "resolvedAt": { "type": "number" },
+        "resolvedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "source", "severity", "message", "count", "firstSeenAt", "lastSeenAt", "resolved"]
+    },
+    "AdminTeamMessage": {
+      "title": "Admin Team Chat Message",
+      "description": "Real-time message inside the private Owner & Admin team chat room (supports @Gemini mentions).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 160 },
+        "senderEmail": { "type": "string", "maxLength": 200 },
+        "senderRole": { "type": "string", "enum": ["admin", "gemini"] },
+        "content": { "type": "string", "maxLength": 8000 },
+        "hasGeminiMention": { "type": "boolean" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "linkedCallId": { "type": "string", "maxLength": 128 },
+        "suggestedTasks": { "type": "array" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "senderUid", "senderName", "senderRole", "content", "createdAt"]
+    },
+    "AdminCallHistory": {
+      "title": "Admin Team Voice Call Record",
+      "description": "Archived Owner & Admin voice meeting with speaker-attributed transcript, executive summary, decisions, key memos, and extracted action items.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "startedAt": { "type": "number" },
+        "endedAt": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "participants": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 6000 },
+        "decisions": { "type": "array" },
+        "keyMemos": { "type": "array" },
+        "transcript": { "type": "array" },
+        "extractedTasks": { "type": "array" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "title", "startedAt", "endedAt", "durationSeconds", "participants", "summary", "decisions", "keyMemos", "transcript", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AdminActionItem": {
+      "title": "Admin Team Action Item",
+      "description": "Trackable business or engineering task created manually, from @Gemini team chat, or from meeting minutes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "assigneeEmail": { "type": "string", "maxLength": 200 },
+        "assigneeName": { "type": "string", "maxLength": 160 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "sourceType": { "type": "string", "enum": ["call", "chat", "manual"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "title", "priority", "status", "sourceType", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CommunityProfile": {
+      "title": "Public Community Learner Profile",
+      "description": "Public-safe learner profile for Study Buddy discovery, Weekly League XP leaderboard, and badges (strictly excludes email or private PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "targetLang": { "type": "string", "enum": ["EN", "CN", "BOTH"] },
+        "levelLabel": { "type": "string", "maxLength": 60 },
+        "goal": { "type": "string", "maxLength": 200 },
+        "weeklyXp": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "helpfulCount": { "type": "number" },
+        "decksSharedCount": { "type": "number" },
+        "badges": { "type": "array" },
+        "lookingForBuddy": { "type": "boolean" },
+        "hasCustomNickname": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "displayName", "targetLang", "levelLabel", "weeklyXp", "streakDays", "helpfulCount", "decksSharedCount", "lookingForBuddy", "updatedAt"]
+    },
+    "CommunityPost": {
+      "title": "Community Social Feed Post",
+      "description": "Feed entry supporting milestone/score cards with uploaded score proof image, peer sentence correction requests, and general language discussions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "postType": { "type": "string", "enum": ["milestone", "correction", "voice_diary", "discussion"] },
+        "lang": { "type": "string", "enum": ["EN", "CN", "BOTH"] },
+        "tags": { "type": "array" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "authorLevel": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 180 },
+        "content": { "type": "string", "maxLength": 3000 },
+        "originalSentence": { "type": "string", "maxLength": 800 },
+        "scoreCard": { "type": "object" },
+        "scoreImageUrl": { "type": "string", "maxLength": 500 },
+        "voiceTranscript": { "type": "string", "maxLength": 1500 },
+        "voiceDurationSec": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "postType", "lang", "authorUid", "authorName", "content", "likesCount", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "CommunityComment": {
+      "title": "Community Post Comment or Peer Correction",
+      "description": "Reply or structured peer sentence correction attached to a community post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "isCorrection": { "type": "boolean" },
+        "content": { "type": "string", "maxLength": 1500 },
+        "correctedSentence": { "type": "string", "maxLength": 800 },
+        "explanationTh": { "type": "string", "maxLength": 1200 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "authorUid", "authorName", "isCorrection", "content", "createdAt"]
+    },
+    "CommunityChat": {
+      "title": "Community Language Chat Room",
+      "description": "Single public language lounge per language (EN/CN), 1-on-1 friend DM, or private group chat with 7-char join code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "chatType": { "type": "string", "enum": ["public", "dm", "group"] },
+        "isPublic": { "type": "boolean" },
+        "lang": { "type": "string", "enum": ["EN", "CN", "BOTH"] },
+        "joinCode": { "type": "string", "maxLength": 16 },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastMessageAt": { "type": "number" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "title", "chatType", "isPublic", "lang", "participantUids", "lastMessageAt", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CommunityChatMessage": {
+      "title": "Community Chat Message",
+      "description": "Real-time message inside a community chat room (optionally carrying a group invite card in DMs).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "lang": { "type": "string", "enum": ["EN", "CN", "TH", "BOTH"] },
+        "inviteGroupId": { "type": "string", "maxLength": 128 },
+        "inviteGroupTitle": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "senderUid", "senderName", "content", "createdAt"]
+    },
+    "CommunityDeck": {
+      "title": "Community Shared Flashcard Deck or Study Sheet",
+      "description": "User-published vocabulary deck or grammar study sheet cloneable into any learner's personal SRS Wordbook.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "deckType": { "type": "string", "enum": ["flashcards", "study_sheet"] },
+        "lang": { "type": "string", "enum": ["EN", "CN"] },
+        "level": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "items": { "type": "array" },
+        "starsCount": { "type": "number" },
+        "clonesCount": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "deckType", "lang", "level", "title", "authorUid", "authorName", "items", "starsCount", "clonesCount", "createdAt", "updatedAt"]
+    },
+    "CommunitySquad": {
+      "title": "Accountability Study Squad",
+      "description": "3-8 member Study Squad with shared goal, daily check-ins, shared streak counter, and nudge reminders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "goal": { "type": "string", "maxLength": 240 },
+        "lang": { "type": "string", "enum": ["EN", "CN", "BOTH"] },
+        "leaderUid": { "type": "string", "maxLength": 128 },
+        "leaderName": { "type": "string", "maxLength": 120 },
+        "memberUids": { "type": "array" },
+        "memberSummaries": { "type": "array" },
+        "sharedStreak": { "type": "number" },
+        "lastSquadActiveDate": { "type": "string", "maxLength": 20 },
+        "lastNudgeText": { "type": "string", "maxLength": 240 },
+        "lastNudgeAt": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "goal", "lang", "leaderUid", "leaderName", "memberUids", "memberSummaries", "sharedStreak", "lastSquadActiveDate", "createdAt", "updatedAt"]
+    },
+    "CommunityChallengeEntry": {
+      "title": "Weekly Language Challenge Entry",
+      "description": "Learner speaking/writing submission to a weekly Polyglot community challenge with peer voting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "weekKey": { "type": "string", "maxLength": 32 },
+        "lang": { "type": "string", "enum": ["EN", "CN"] },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "content": { "type": "string", "maxLength": 1500 },
+        "aiScore": { "type": "number" },
+        "aiFeedbackTh": { "type": "string", "maxLength": 600 },
+        "votesCount": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "weekKey", "lang", "authorUid", "authorName", "content", "votesCount", "createdAt", "updatedAt"]
+    },
+    "CommunityReport": {
+      "title": "Community Content Moderation Report",
+      "description": "User-submitted report on community posts or comments queued for Admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["post", "comment", "chat_message", "deck"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "targetType", "targetId", "reason", "reporterUid", "status", "createdAt"]
+    },
+    "CommunityFriendship": {
+      "title": "Community Friendship Pair",
+      "description": "Server-managed mutual friendship and friend request state between two verified learners (strictly participant-only, zero email exposure).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "memberProfiles": { "type": "array" },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "dmChatId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "memberUids", "memberProfiles", "requesterUid", "recipientUid", "status", "createdAt", "updatedAt"]
+    },
+    "PlacementAttemptRecord": {
+      "title": "PlacementAttemptRecord",
+      "description": "Owner-only language placement pre-test attempt record (EN CEFR A1-C2 and CN HSK 1-6 across up to 100 sets per language).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "lang": { "type": "string", "enum": ["EN", "CN"] },
+        "setNumber": { "type": "number" },
+        "recommendedLevel": { "type": "string", "maxLength": 20 },
+        "tierIndex": { "type": "number" },
+        "weightedScore": { "type": "number" },
+        "rawCorrect": { "type": "number" },
+        "rawWrong": { "type": "number" },
+        "rawSkipped": { "type": "number" },
+        "elapsedSec": { "type": "number" },
+        "tierScores": { "type": "array" },
+        "skillScores": { "type": "array" },
+        "guessingFlag": { "type": "boolean" },
+        "answersMap": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id", "lang", "setNumber", "recommendedLevel", "tierIndex",
+        "weightedScore", "rawCorrect", "rawWrong", "rawSkipped",
+        "elapsedSec", "tierScores", "skillScores", "guessingFlag",
+        "answersMap", "createdAt"
+      ]
+    },
+    "CinemaVideoCache": {
+      "title": "Language Cinema Video Cache Metadata",
+      "description": "Server-managed global metadata for a Language Cinema YouTube video with 5-minute chunk cache completion tracking.",
+      "type": "object",
+      "properties": {
+        "videoKey": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "curatedId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 200 },
+        "channel": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 12 },
+        "languageLabel": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "maxLength": 32 },
+        "thumbnailUrl": { "type": "string", "maxLength": 400 },
+        "durationSec": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "cachedChunkIndices": { "type": "array" },
+        "playCount": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["videoKey", "videoId", "title", "language", "durationSec", "totalChunks", "cachedChunkIndices", "updatedAt"]
+    },
+    "CinemaChunkCache": {
+      "title": "Language Cinema 5-Minute Chunk Translation",
+      "description": "Server-cached 5-minute bilingual dialogue chunk with speaker labels, readings/pinyin, word timings, expressions, and gap-fill quiz.",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "number" },
+        "startSec": { "type": "number" },
+        "endSec": { "type": "number" },
+        "sourceMethod": { "type": "string", "enum": ["youtube_cc", "srt_upload", "pasted_script", "audio_transcribe"] },
+        "lines": { "type": "array" },
+        "expressions": { "type": "array" },
+        "quiz": { "type": "array" },
+        "cachedAt": { "type": "number" }
+      },
+      "required": ["chunkIndex", "startSec", "endSec", "sourceMethod", "lines", "cachedAt"]
+    },
+    "CinemaCommunityIndex": {
+      "title": "Language Cinema Community Index",
+      "description": "Public listing of Language Cinema videos that have at least one cached 5-minute translated chunk.",
+      "type": "object",
+      "properties": {
+        "videoKey": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "channel": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 12 },
+        "category": { "type": "string", "maxLength": 32 },
+        "thumbnailUrl": { "type": "string", "maxLength": 400 },
+        "durationSec": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "cachedChunkIndices": { "type": "array" },
+        "isPublic": { "type": "boolean" },
+        "playCount": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["videoKey", "videoId", "title", "language", "totalChunks", "cachedChunkIndices", "isPublic", "updatedAt"]
+    },
+    "CinemaHistory": {
+      "title": "User Language Cinema History",
+      "description": "Owner-only recently watched Language Cinema clip with resume playback timestamp.",
+      "type": "object",
+      "properties": {
+        "videoKey": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "sourceType": { "type": "string", "enum": ["youtube", "local_mp4"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "channel": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 12 },
+        "category": { "type": "string", "maxLength": 32 },
+        "thumbnailUrl": { "type": "string", "maxLength": 400 },
+        "durationSec": { "type": "number" },
+        "resumeTimeSec": { "type": "number" },
+        "lastWatchedAt": { "type": "number" },
+        "watchCount": { "type": "number" }
+      },
+      "required": ["videoKey", "sourceType", "title", "channel", "language", "category", "thumbnailUrl", "durationSec", "resumeTimeSec", "lastWatchedAt", "watchCount"]
+    },
+    "CinemaBookmark": {
+      "title": "User Language Cinema Quote Bookmark",
+      "description": "Owner-only saved movie/video dialogue quote with timestamp, reading, and Thai translation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "videoKey": { "type": "string", "maxLength": 128 },
+        "videoId": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "language": { "type": "string", "maxLength": 12 },
+        "startSec": { "type": "number" },
+        "endSec": { "type": "number" },
+        "speaker": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string", "maxLength": 400 },
+        "reading": { "type": "string", "maxLength": 420 },
+        "thaiTranslation": { "type": "string", "maxLength": 500 },
+        "slangNote": { "type": "string", "maxLength": 260 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "videoKey", "title", "language", "startSec", "endSec", "text", "thaiTranslation", "createdAt"]
+    },
+    "TutorPersonaSettings": {
+      "title": "User Custom AI Tutor Persona Settings",
+      "description": "Owner-only custom AI Tutor personality, voice name, correction style, speech style, and slang mode preferences per language (EN, CN, TH).",
+      "type": "object",
+      "properties": {
+        "EN": { "type": "object" },
+        "CN": { "type": "object" },
+        "TH": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      }
     }
   },
   "firestore": {
@@ -459,6 +960,12 @@
       },
       "description": "Recent voice/video call dialogue history per language for seamless tutor continuity."
     },
+    "/users/{userId}/settings/tutor_persona": {
+      "schema": {
+        "$ref": "#/entities/TutorPersonaSettings"
+      },
+      "description": "Owner-only custom AI Tutor personality, voice selection, correction style, speech cadence, and optional street slang preferences per language."
+    },
     "/users/{userId}/learning_plans/{planId}": {
       "schema": {
         "$ref": "#/entities/LearningPlan"
@@ -470,6 +977,12 @@
         "$ref": "#/entities/RoleplayProgress"
       },
       "description": "User completion, stars, and best scores for Real-Life Roleplay Missions."
+    },
+    "/users/{userId}/placement_results/{attemptId}": {
+      "schema": {
+        "$ref": "#/entities/PlacementAttemptRecord"
+      },
+      "description": "Owner-only language placement pre-test attempts across up to 100 sets for English (CEFR A1-C2) and Chinese (HSK 1-6)."
     },
     "/karaoke_songs/{songKey}": {
       "schema": {
@@ -500,6 +1013,12 @@
         "$ref": "#/entities/KaraokeSyncOffset"
       },
       "description": "User saved per-video sync offset adjustments."
+    },
+    "/users/{userId}/karaoke_overrides/{songKey}": {
+      "schema": {
+        "$ref": "#/entities/KaraokeUserOverride"
+      },
+      "description": "Owner-only per-account karaoke lyric edits, per-line timestamp adjustments, and private lyrics-only songs."
     },
     "/users/{userId}/settings/byok_daily_usage": {
       "schema": {
@@ -578,6 +1097,102 @@
         "$ref": "#/entities/TrialDeviceClaim"
       },
       "description": "Server-only hashed device claim registry (client read/write denied) preventing duplicate 1-month free trials on the same device."
+    },
+    "/karaoke_reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/KaraokeReport"
+      },
+      "description": "Community karaoke song reports and DMCA takedown queue (server-written via API, admin-moderated)."
+    },
+    "/daily_analytics/{dateKey}": {
+      "schema": {
+        "$ref": "#/entities/DailyAnalytics"
+      },
+      "description": "Daily aggregated conversion funnel and TTS/Karaoke service health metrics (server-written, admin read-only)."
+    },
+    "/system_error_logs/{errorId}": {
+      "schema": {
+        "$ref": "#/entities/SystemErrorLog"
+      },
+      "description": "Deduplicated client/server/TTS/Karaoke error logs for Admin dashboard diagnostics (server-written, admin-managed)."
+    },
+    "/admin_team_messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/AdminTeamMessage"
+      },
+      "description": "Private real-time Owner & Admin team chat messages supporting @Gemini context-aware responses."
+    },
+    "/admin_call_history/{callId}": {
+      "schema": {
+        "$ref": "#/entities/AdminCallHistory"
+      },
+      "description": "Archived Owner & Admin voice call transcripts, summaries, decisions, and key memos used as cross-call AI memory."
+    },
+    "/admin_action_items/{taskId}": {
+      "schema": {
+        "$ref": "#/entities/AdminActionItem"
+      },
+      "description": "Owner & Admin team task board synced with meeting minutes and @Gemini chat recommendations."
+    },
+    "/community_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityProfile" },
+      "description": "Public-safe learner cards for Study Buddy discovery, weekly league XP, and badges."
+    },
+    "/community_posts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Community feed posts for milestone cards, peer sentence corrections, voice diaries, and discussions."
+    },
+    "/community_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/CommunityComment" },
+      "description": "Comments and structured peer sentence corrections under a community post."
+    },
+    "/community_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/CommunityChat" },
+      "description": "Public language lounges, 1-on-1 DMs, and group practice chats."
+    },
+    "/community_chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunityChatMessage" },
+      "description": "Real-time messages inside a community chat room."
+    },
+    "/community_decks/{deckId}": {
+      "schema": { "$ref": "#/entities/CommunityDeck" },
+      "description": "Community-shared flashcard decks and study sheets cloneable into SRS Wordbook."
+    },
+    "/community_squads/{squadId}": {
+      "schema": { "$ref": "#/entities/CommunitySquad" },
+      "description": "Accountability Study Squads with shared daily check-ins, streaks, and nudges."
+    },
+    "/community_challenge_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CommunityChallengeEntry" },
+      "description": "Weekly speaking and writing challenge entries with peer voting."
+    },
+    "/community_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CommunityReport" },
+      "description": "Community moderation reports submitted by verified users and reviewed by Admins."
+    },
+    "/community_friendships/{pairId}": {
+      "schema": { "$ref": "#/entities/CommunityFriendship" },
+      "description": "Strictly participant-only friend request and mutual friendship records managed via authenticated server APIs."
+    },
+    "/cinema_videos/{videoKey}": {
+      "schema": { "$ref": "#/entities/CinemaVideoCache" },
+      "description": "Server-managed Language Cinema global video cache metadata and chunk completion list."
+    },
+    "/cinema_videos/{videoKey}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "#/entities/CinemaChunkCache" },
+      "description": "Server-managed 5-minute translated dialogue chunk under a Language Cinema video."
+    },
+    "/cinema_community/{videoKey}": {
+      "schema": { "$ref": "#/entities/CinemaCommunityIndex" },
+      "description": "Community index of Language Cinema videos with cached free-to-watch chunks."
+    },
+    "/users/{userId}/cinema_history/{videoKey}": {
+      "schema": { "$ref": "#/entities/CinemaHistory" },
+      "description": "Owner-only Language Cinema watch history and resume timestamps."
+    },
+    "/users/{userId}/cinema_bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/CinemaBookmark" },
+      "description": "Owner-only saved dialogue quote bookmarks from Language Cinema."
     }
   }
 }

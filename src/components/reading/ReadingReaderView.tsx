@@ -26,7 +26,6 @@ import { allCNVocab, allENVocab } from '../../data/vocabData';
 import { getFirebaseAuthHeaders, isUserSignedIn } from '../../services/authHeaders';
 import SaveToWordbookButton from '../wordbook/SaveToWordbookButton';
 import { recordReadingCompletion } from '../../services/readingService';
-import { logMistakesBatch } from '../../services/mistakeService';
 
 interface ReadingReaderViewProps {
   story: ReadingStory;
@@ -428,34 +427,10 @@ export default function ReadingReaderView({
   const handleSubmitQuiz = async () => {
     if (quizSubmitted) return;
     let correct = 0;
-    const wrongItems: Array<{
-      lang: 'EN' | 'CN';
-      source: 'reading';
-      sourceLabel: string;
-      prompt: string;
-      options: string[];
-      correctOptionIndex: number;
-      userWrongAnswer: string;
-      correctAnswer: string;
-      explanationTh: string;
-    }> = [];
-
     story.quiz.forEach((q, idx) => {
       const picked = quizAnswers[idx];
       if (picked === q.correctIndex) {
         correct += 1;
-      } else {
-        wrongItems.push({
-          lang: story.lang,
-          source: 'reading',
-          sourceLabel: `อ่านเรื่องสั้น (${story.level}) · ${story.titleTh}`,
-          prompt: `${q.questionTh} (จากเรื่อง "${story.title}")`,
-          options: [...q.options],
-          correctOptionIndex: q.correctIndex,
-          userWrongAnswer: typeof picked === 'number' ? q.options[picked] || '' : '(ไม่ได้ตอบ)',
-          correctAnswer: q.options[q.correctIndex] || '',
-          explanationTh: q.explanationTh,
-        });
       }
     });
 
@@ -469,10 +444,6 @@ export default function ReadingReaderView({
       quizScore: correct,
       quizTotal: story.quiz.length,
     });
-
-    if (wrongItems.length > 0) {
-      logMistakesBatch(wrongItems).catch(() => {});
-    }
   };
 
   const handleManualMarkComplete = async () => {
@@ -885,7 +856,7 @@ export default function ReadingReaderView({
                 ควิซวัดความเข้าใจท้ายเรื่อง ({story.quiz.length} ข้อ)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                ข้อที่ตอบผิดจะถูกส่งเข้า "สมุดซ่อมจุดอ่อน" อัตโนมัติเพื่อให้กลับมาติวซ้ำได้
+                ตอบครบทุกข้อแล้วกดตรวจคำตอบเพื่อดูเฉลยและคำอธิบายประกอบทันที
               </p>
             </div>
             {quizSubmitted && (

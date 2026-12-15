@@ -1,4 +1,9 @@
-import { SubscriptionTier } from '../types/subscription';
+import {
+  SubscriptionTier,
+  UserSubscriptionState,
+  isAdminEmail,
+  isSuperAdminEmail,
+} from '../types/subscription';
 import { auth, db } from '../firebase';
 import { doc, getDoc, setDoc, deleteField } from 'firebase/firestore';
 import { getFirebaseAuthHeaders } from './authHeaders';
@@ -6,30 +11,54 @@ import { getFirebaseAuthHeaders } from './authHeaders';
 const LEGACY_STORAGE_KEY = 'byok_gemini_api_key';
 const KEY_STORAGE_PREFIX = 'byok_gemini_api_key_v2_';
 const QUOTA_STORAGE_PREFIX = 'byok_daily_quota_v1_';
+const REFRESH_DAYS_STORAGE_PREFIX = 'byok_refresh_days_v1_';
+
+export type ByokRefreshIntervalDays = 1 | 2 | 3 | 5;
+
+export interface ByokCycleInfo {
+  refreshIntervalDays: ByokRefreshIntervalDays;
+  periodKey: string;
+  cycleStartDayIndex: number;
+  nextResetDayIndex: number;
+  daysUntilReset: number;
+  nextResetAtMs: number;
+  nextResetLabelThai: string;
+  cadenceLabelThai: string;
+  perCycleUnitThai: string;
+  currentCycleNounThai: string;
+}
 
 export type ByokQuotaFeature =
   | 'vocab_exam'
   | 'mock_test'
   | 'karaoke_translate'
   | 'karaoke_explain'
+  | 'cinema_translate'
+  | 'cinema_summary'
   | 'video_subtitle'
   | 'reading_analyze'
   | 'roleplay_custom'
   | 'roleplay_report'
   | 'shadowing_analyze'
-  | 'translate_ai';
+  | 'translate_ai'
+  | 'community_plot_twist'
+  | 'community_room_ai';
 
 export const BYOK_DAILY_LIMITS: Record<ByokQuotaFeature, number> = {
   vocab_exam: 10,
   mock_test: 3,
-  karaoke_translate: 10,
-  karaoke_explain: 100,
+  karaoke_translate: 5,
+  karaoke_explain: 50,
+  cinema_translate: 5,
+  cinema_summary: 10,
   video_subtitle: 1,
   reading_analyze: 3,
-  roleplay_custom: 30,
-  roleplay_report: 100,
-  shadowing_analyze: 100,
-  translate_ai: 150,
+  roleplay_custom: 15,
+  roleplay_report: 10,
+  shadowing_analyze: 50,
+  translate_ai: 80,
+  community_plot_twist: 5,
+  community_room_ai: 3,
 };
 
 /** Max video length for BYOK free AI subtitles (5 minutes = 300s, ~12.8MB WAV base64, well below Gemini's 20MB inlineData limit) */
@@ -38,17 +67,23 @@ export const BYOK_SUBTITLE_MAX_DURATION_SEC = 300;
 export const BYOK_SUBTITLE_MAX_BASE64_BYTES = 18 * 1024 * 1024;
 
 export interface ByokDailyUsage {
-  periodKey: string; // YYYY-MM-DD in America/Los_Angeles (resets at ~15:00 ICT matching Google RPD reset)
+  periodKey: string; // Fixed calendar cycle key e.g. d5_4103, d3_6839, d2_10258, d1_20517
+  refreshIntervalDays?: ByokRefreshIntervalDays;
   vocab_exam: number;
   mock_test: number;
   karaoke_translate: number;
   karaoke_explain: number;
+  cinema_translate: number;
+  cinema_summary: number;
   video_subtitle: number;
   reading_analyze: number;
   roleplay_custom: number;
   roleplay_report: number;
   shadowing_analyze: number;
   translate_ai: number;
+  community_plot_twist: number;
+  community_room_ai: number;
+  resetAt?: number;
   updatedAt: number;
 }
 
@@ -60,6 +95,12 @@ export interface ByokQuotaStatus {
   remaining: number;
   canUseFree: boolean;
   periodKey: string;
+  refreshIntervalDays: ByokRefreshIntervalDays;
+  cadenceLabelThai: string;
+  perCycleUnitThai: string;
+  currentCycleNounThai: string;
+  nextResetLabelThai: string;
+  daysUntilReset: number;
 }
 
 export interface ByokRates {
@@ -78,11 +119,146 @@ export function isByokSignedIn(): boolean {
   return Boolean(auth.currentUser?.uid);
 }
 
+const THAI_SHORT_MONTHS = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+let cachedRefreshDaysUid: string | null = null;
+let cachedRefreshDaysVal: ByokRefreshIntervalDays | null = null;
+
+function sanitizeRefreshIntervalDays(v: any): ByokRefreshIntervalDays {
+  const n = Number(v);
+  if (n === 1 || n === 2 || n === 3 || n === 5) return n;
+  return 5;
+}
+
 /**
- * Returns the current Google AI Studio daily quota window key (YYYY-MM-DD in America/Los_Angeles).
- * Google Free Tier RPD resets at midnight Pacific Time (~14:00-15:00 น. Thailand time).
+ * Authoritative BYOK Quota Refresh Cadence by tier & lifetime entitlements:
+ * - TESTING (30d trial), PLUS (199 THB), lifetimeByokUnlimited (1,590 / 2,590 THB), ULTRA/PRO/PREMIUM, Regular Admin -> 1 day (daily)
+ * - BASIC (129 THB) -> 2 days
+ * - STARTER (69 THB) -> 3 days
+ * - FREE (including lifetimeAllPages-only 1,390 THB without paid tier or BYOK lifetime) -> 5 days
  */
-export function getPacificPeriodKey(nowMs: number = Date.now()): string {
+export function getByokRefreshIntervalDays(
+  tier?: SubscriptionTier,
+  isRegularAdmin = false,
+  hasLifetimeByokUnlimited = false
+): ByokRefreshIntervalDays {
+  if (
+    isRegularAdmin ||
+    hasLifetimeByokUnlimited ||
+    tier === 'TESTING' ||
+    tier === 'PLUS' ||
+    tier === 'ULTRA' ||
+    tier === 'PRO' ||
+    tier === 'PREMIUM'
+  ) {
+    return 1;
+  }
+  if (tier === 'BASIC') return 2;
+  if (tier === 'STARTER') return 3;
+  return 5;
+}
+
+export function setActiveByokRefreshDays(
+  intervalDays: ByokRefreshIntervalDays,
+  uid?: string
+): void {
+  const effectiveUid = uid || auth.currentUser?.uid;
+  const clean = sanitizeRefreshIntervalDays(intervalDays);
+  if (effectiveUid) {
+    cachedRefreshDaysUid = effectiveUid;
+    cachedRefreshDaysVal = clean;
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(`${REFRESH_DAYS_STORAGE_PREFIX}${effectiveUid}`, String(clean));
+      } catch {}
+    }
+  }
+}
+
+export function syncActiveByokRefreshDaysFromSubscription(
+  sub?: Partial<UserSubscriptionState> | null,
+  uid?: string
+): ByokRefreshIntervalDays {
+  const effectiveUid = uid || auth.currentUser?.uid;
+  const email = auth.currentUser?.email;
+  const isRegularAdmin = Boolean(email && isAdminEmail(email) && !isSuperAdminEmail(email));
+  const days = getByokRefreshIntervalDays(
+    sub?.tier || 'FREE',
+    isRegularAdmin,
+    Boolean(sub?.lifetimeByokUnlimited)
+  );
+  if (effectiveUid) {
+    const prev = cachedRefreshDaysUid === effectiveUid ? cachedRefreshDaysVal : null;
+    setActiveByokRefreshDays(days, effectiveUid);
+    if (prev !== null && prev !== days && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('byok_quota_updated', { detail: getByokDailyUsage(effectiveUid) }));
+    }
+  }
+  return days;
+}
+
+export function getCurrentByokRefreshIntervalDays(uid?: string): ByokRefreshIntervalDays {
+  const effectiveUid = uid || auth.currentUser?.uid;
+  if (!effectiveUid) return 5;
+  if (cachedRefreshDaysUid === effectiveUid && cachedRefreshDaysVal) {
+    return cachedRefreshDaysVal;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const storedSub = localStorage.getItem(`user_${effectiveUid}_subscription_state`);
+      if (storedSub) {
+        const parsed = JSON.parse(storedSub) as Partial<UserSubscriptionState>;
+        const email = auth.currentUser?.email;
+        const isRegularAdmin = Boolean(email && isAdminEmail(email) && !isSuperAdminEmail(email));
+        const days = getByokRefreshIntervalDays(
+          parsed.tier || 'FREE',
+          isRegularAdmin,
+          Boolean(parsed.lifetimeByokUnlimited)
+        );
+        cachedRefreshDaysUid = effectiveUid;
+        cachedRefreshDaysVal = days;
+        return days;
+      }
+      const storedDays = localStorage.getItem(`${REFRESH_DAYS_STORAGE_PREFIX}${effectiveUid}`);
+      if (storedDays) {
+        const days = sanitizeRefreshIntervalDays(storedDays);
+        cachedRefreshDaysUid = effectiveUid;
+        cachedRefreshDaysVal = days;
+        return days;
+      }
+    } catch {}
+  }
+  return 5;
+}
+
+/**
+ * Fixed calendar-cycle calculator anchored on Pacific Time (America/Los_Angeles midnight = ~15:00 ICT).
+ * Everyone in the same cadence bucket resets simultaneously every N calendar days.
+ */
+export function getByokCycleInfo(
+  intervalDays?: ByokRefreshIntervalDays,
+  nowMs: number = Date.now(),
+  uid?: string
+): ByokCycleInfo {
+  const days = sanitizeRefreshIntervalDays(
+    intervalDays ?? getCurrentByokRefreshIntervalDays(uid)
+  );
+  let y = 1970;
+  let m = 1;
+  let d = 1;
   try {
     const formatter = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/Los_Angeles',
@@ -90,15 +266,63 @@ export function getPacificPeriodKey(nowMs: number = Date.now()): string {
       month: '2-digit',
       day: '2-digit',
     });
-    return formatter.format(new Date(nowMs)); // YYYY-MM-DD
+    const parts = formatter.format(new Date(nowMs)).split('-');
+    y = Number(parts[0]) || 1970;
+    m = Number(parts[1]) || 1;
+    d = Number(parts[2]) || 1;
   } catch {
     const ptDate = new Date(nowMs - 8 * 60 * 60 * 1000);
-    return ptDate.toISOString().slice(0, 10);
+    y = ptDate.getUTCFullYear();
+    m = ptDate.getUTCMonth() + 1;
+    d = ptDate.getUTCDate();
   }
+
+  const dayIndex = Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+  const cycleIndex = Math.floor(dayIndex / days);
+  const cycleStartDayIndex = cycleIndex * days;
+  const nextResetDayIndex = (cycleIndex + 1) * days;
+  const daysUntilReset = Math.max(1, nextResetDayIndex - dayIndex);
+
+  const nextResetUtc = new Date(nextResetDayIndex * 86_400_000);
+  const ny = nextResetUtc.getUTCFullYear();
+  const nm = nextResetUtc.getUTCMonth();
+  const nd = nextResetUtc.getUTCDate();
+  const nextResetAtMs = Date.UTC(ny, nm, nd, 8, 0, 0);
+
+  const nextResetLabelThai =
+    days === 1
+      ? '15:00 น. (เวลาไทย)'
+      : `${nd} ${THAI_SHORT_MONTHS[nm]} 15:00 น.`;
+  const cadenceLabelThai = days === 1 ? 'ทุกวัน' : `ทุก ${days} วัน`;
+  const perCycleUnitThai = days === 1 ? 'วัน' : `${days} วัน`;
+  const currentCycleNounThai = days === 1 ? 'วันนี้' : 'รอบนี้';
+
+  return {
+    refreshIntervalDays: days,
+    periodKey: `d${days}_${cycleIndex}`,
+    cycleStartDayIndex,
+    nextResetDayIndex,
+    daysUntilReset,
+    nextResetAtMs,
+    nextResetLabelThai,
+    cadenceLabelThai,
+    perCycleUnitThai,
+    currentCycleNounThai,
+  };
 }
 
-export function getResetTimeLabelThai(): string {
-  return '15:00 น. (เวลาไทย)';
+/**
+ * Returns the current fixed calendar cycle key (e.g. d5_4103, d3_6839, d2_10258, d1_20517).
+ */
+export function getPacificPeriodKey(
+  nowMs: number = Date.now(),
+  intervalDays?: ByokRefreshIntervalDays
+): string {
+  return getByokCycleInfo(intervalDays, nowMs).periodKey;
+}
+
+export function getResetTimeLabelThai(intervalDays?: ByokRefreshIntervalDays): string {
+  return getByokCycleInfo(intervalDays).nextResetLabelThai;
 }
 
 function getKeyStorageKey(uid: string): string {
@@ -109,55 +333,74 @@ function getQuotaStorageKey(uid: string): string {
   return `${QUOTA_STORAGE_PREFIX}${uid}`;
 }
 
-function createEmptyUsage(periodKey: string): ByokDailyUsage {
+function createEmptyUsage(
+  periodKey: string,
+  refreshIntervalDays: ByokRefreshIntervalDays = 5
+): ByokDailyUsage {
   return {
     periodKey,
+    refreshIntervalDays,
     vocab_exam: 0,
     mock_test: 0,
     karaoke_translate: 0,
     karaoke_explain: 0,
+    cinema_translate: 0,
+    cinema_summary: 0,
     video_subtitle: 0,
     reading_analyze: 0,
     roleplay_custom: 0,
     roleplay_report: 0,
     shadowing_analyze: 0,
     translate_ai: 0,
+    community_plot_twist: 0,
+    community_room_ai: 0,
     updatedAt: Date.now(),
   };
 }
 
 /**
- * Synchronously read current BYOK daily usage from localStorage for the signed-in user.
+ * Synchronously read current BYOK cycle usage from localStorage for the signed-in user.
  * When signed out, always returns empty usage (BYOK is unavailable while logged out).
  */
-export function getByokDailyUsage(uid?: string): ByokDailyUsage {
-  const todayKey = getPacificPeriodKey();
+export function getByokDailyUsage(
+  uid?: string,
+  intervalDaysOverride?: ByokRefreshIntervalDays
+): ByokDailyUsage {
   const effectiveUid = uid || auth.currentUser?.uid;
-  if (typeof window === 'undefined' || !effectiveUid) return createEmptyUsage(todayKey);
+  const cycle = getByokCycleInfo(intervalDaysOverride, Date.now(), effectiveUid);
+  if (typeof window === 'undefined' || !effectiveUid) {
+    return createEmptyUsage(cycle.periodKey, cycle.refreshIntervalDays);
+  }
 
   try {
     const raw = localStorage.getItem(getQuotaStorageKey(effectiveUid));
-    if (!raw) return createEmptyUsage(todayKey);
+    if (!raw) return createEmptyUsage(cycle.periodKey, cycle.refreshIntervalDays);
     const parsed = JSON.parse(raw) as Partial<ByokDailyUsage>;
-    if (parsed.periodKey !== todayKey) {
-      return createEmptyUsage(todayKey);
+    if (parsed.periodKey !== cycle.periodKey) {
+      return createEmptyUsage(cycle.periodKey, cycle.refreshIntervalDays);
     }
     return {
-      periodKey: todayKey,
+      periodKey: cycle.periodKey,
+      refreshIntervalDays: cycle.refreshIntervalDays,
       vocab_exam: Math.max(0, Number(parsed.vocab_exam) || 0),
       mock_test: Math.max(0, Number(parsed.mock_test) || 0),
       karaoke_translate: Math.max(0, Number(parsed.karaoke_translate) || 0),
       karaoke_explain: Math.max(0, Number(parsed.karaoke_explain) || 0),
+      cinema_translate: Math.max(0, Number(parsed.cinema_translate) || 0),
+      cinema_summary: Math.max(0, Number(parsed.cinema_summary) || 0),
       video_subtitle: Math.max(0, Number(parsed.video_subtitle) || 0),
       reading_analyze: Math.max(0, Number(parsed.reading_analyze) || 0),
       roleplay_custom: Math.max(0, Number(parsed.roleplay_custom) || 0),
       roleplay_report: Math.max(0, Number(parsed.roleplay_report) || 0),
       shadowing_analyze: Math.max(0, Number(parsed.shadowing_analyze) || 0),
       translate_ai: Math.max(0, Number(parsed.translate_ai) || 0),
+      community_plot_twist: Math.max(0, Number(parsed.community_plot_twist) || 0),
+      community_room_ai: Math.max(0, Number(parsed.community_room_ai) || 0),
+      resetAt: Number(parsed.resetAt) || undefined,
       updatedAt: Number(parsed.updatedAt) || Date.now(),
     };
   } catch {
-    return createEmptyUsage(todayKey);
+    return createEmptyUsage(cycle.periodKey, cycle.refreshIntervalDays);
   }
 }
 
@@ -167,51 +410,67 @@ function saveLocalUsage(usage: ByokDailyUsage, uid: string) {
     localStorage.setItem(getQuotaStorageKey(uid), JSON.stringify(usage));
     window.dispatchEvent(new CustomEvent('byok_quota_updated', { detail: usage }));
   } catch (e) {
-    console.warn('Failed to persist BYOK daily usage locally:', e);
+    console.warn('Failed to persist BYOK cycle usage locally:', e);
   }
 }
 
 /**
- * Apply authoritative BYOK daily usage returned by server AI endpoints or /api/billing/byok-usage.
+ * Apply authoritative BYOK cycle usage returned by server AI endpoints or /api/billing/*.
  */
 export function applyServerByokUsageSnapshot(
   serverUsage: Partial<ByokDailyUsage>,
-  userId?: string
+  userId?: string,
+  serverCycle?: Partial<ByokCycleInfo> | null
 ): ByokDailyUsage {
-  const todayKey = getPacificPeriodKey();
   const uid = userId || auth.currentUser?.uid;
-  if (!uid) return createEmptyUsage(todayKey);
+  const resolvedDays = sanitizeRefreshIntervalDays(
+    serverCycle?.refreshIntervalDays ??
+      serverUsage?.refreshIntervalDays ??
+      getCurrentByokRefreshIntervalDays(uid)
+  );
+  if (uid && (serverCycle?.refreshIntervalDays || serverUsage?.refreshIntervalDays)) {
+    setActiveByokRefreshDays(resolvedDays, uid);
+  }
+  const cycle = getByokCycleInfo(resolvedDays, Date.now(), uid);
+  const expectedPeriodKey = serverCycle?.periodKey || cycle.periodKey;
+  if (!uid) return createEmptyUsage(expectedPeriodKey, resolvedDays);
 
   const normalized: ByokDailyUsage =
-    serverUsage?.periodKey === todayKey
+    serverUsage?.periodKey === expectedPeriodKey
       ? {
-          periodKey: todayKey,
+          periodKey: expectedPeriodKey,
+          refreshIntervalDays: resolvedDays,
           vocab_exam: Math.max(0, Math.floor(Number(serverUsage.vocab_exam) || 0)),
           mock_test: Math.max(0, Math.floor(Number(serverUsage.mock_test) || 0)),
           karaoke_translate: Math.max(0, Math.floor(Number(serverUsage.karaoke_translate) || 0)),
           karaoke_explain: Math.max(0, Math.floor(Number(serverUsage.karaoke_explain) || 0)),
+          cinema_translate: Math.max(0, Math.floor(Number(serverUsage.cinema_translate) || 0)),
+          cinema_summary: Math.max(0, Math.floor(Number(serverUsage.cinema_summary) || 0)),
           video_subtitle: Math.max(0, Math.floor(Number(serverUsage.video_subtitle) || 0)),
           reading_analyze: Math.max(0, Math.floor(Number(serverUsage.reading_analyze) || 0)),
           roleplay_custom: Math.max(0, Math.floor(Number(serverUsage.roleplay_custom) || 0)),
           roleplay_report: Math.max(0, Math.floor(Number(serverUsage.roleplay_report) || 0)),
           shadowing_analyze: Math.max(0, Math.floor(Number(serverUsage.shadowing_analyze) || 0)),
           translate_ai: Math.max(0, Math.floor(Number(serverUsage.translate_ai) || 0)),
+          community_plot_twist: Math.max(0, Math.floor(Number(serverUsage.community_plot_twist) || 0)),
+          community_room_ai: Math.max(0, Math.floor(Number(serverUsage.community_room_ai) || 0)),
+          resetAt: Number(serverUsage.resetAt) || undefined,
           updatedAt: Number(serverUsage.updatedAt) || Date.now(),
         }
-      : createEmptyUsage(todayKey);
+      : createEmptyUsage(expectedPeriodKey, resolvedDays);
 
   saveLocalUsage(normalized, uid);
   return normalized;
 }
 
 /**
- * Sync BYOK daily usage from server-authoritative GET /api/billing/byok-usage,
+ * Sync BYOK cycle usage from server-authoritative GET /api/billing/byok-usage,
  * with graceful read-only Firestore fallback if offline.
  */
 export async function syncByokDailyUsageWithFirestore(userId?: string): Promise<ByokDailyUsage> {
-  const todayKey = getPacificPeriodKey();
   const uid = userId || auth.currentUser?.uid;
-  if (!uid) return createEmptyUsage(todayKey);
+  const fallbackCycle = getByokCycleInfo(undefined, Date.now(), uid);
+  if (!uid) return createEmptyUsage(fallbackCycle.periodKey, fallbackCycle.refreshIntervalDays);
 
   const localUsage = getByokDailyUsage(uid);
 
@@ -223,11 +482,15 @@ export async function syncByokDailyUsageWithFirestore(userId?: string): Promise<
       if (res.ok) {
         const data = await res.json();
         if (data?.usage) {
-          return applyServerByokUsageSnapshot(data.usage as Partial<ByokDailyUsage>, uid);
+          return applyServerByokUsageSnapshot(
+            data.usage as Partial<ByokDailyUsage>,
+            uid,
+            data.cycleInfo as Partial<ByokCycleInfo> | undefined
+          );
         }
       }
     } catch (apiErr) {
-      console.warn('Could not sync BYOK daily usage from /api/billing/byok-usage:', apiErr);
+      console.warn('Could not sync BYOK cycle usage from /api/billing/byok-usage:', apiErr);
     }
   }
 
@@ -238,22 +501,26 @@ export async function syncByokDailyUsageWithFirestore(userId?: string): Promise<
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const data = snap.data() as Partial<ByokDailyUsage>;
-      if (data.periodKey === todayKey) {
+      if (data.periodKey === fallbackCycle.periodKey) {
         return applyServerByokUsageSnapshot(data, uid);
       }
     }
     saveLocalUsage(localUsage, uid);
     return localUsage;
   } catch (err) {
-    console.warn('Could not sync BYOK daily usage from Firestore:', err);
+    console.warn('Could not sync BYOK cycle usage from Firestore:', err);
     return localUsage;
   }
 }
 
-export function getByokQuotaStatus(feature: ByokQuotaFeature, uid?: string): ByokQuotaStatus {
+export function getByokQuotaStatus(
+  feature: ByokQuotaFeature,
+  uid?: string,
+  intervalDaysOverride?: ByokRefreshIntervalDays
+): ByokQuotaStatus {
   const effectiveUid = uid || auth.currentUser?.uid;
   const limit = BYOK_DAILY_LIMITS[feature];
-  const todayKey = getPacificPeriodKey();
+  const cycle = getByokCycleInfo(intervalDaysOverride, Date.now(), effectiveUid);
 
   if (!effectiveUid) {
     return {
@@ -263,12 +530,18 @@ export function getByokQuotaStatus(feature: ByokQuotaFeature, uid?: string): Byo
       used: 0,
       remaining: limit,
       canUseFree: false,
-      periodKey: todayKey,
+      periodKey: cycle.periodKey,
+      refreshIntervalDays: cycle.refreshIntervalDays,
+      cadenceLabelThai: cycle.cadenceLabelThai,
+      perCycleUnitThai: cycle.perCycleUnitThai,
+      currentCycleNounThai: cycle.currentCycleNounThai,
+      nextResetLabelThai: cycle.nextResetLabelThai,
+      daysUntilReset: cycle.daysUntilReset,
     };
   }
 
   const hasKey = hasActiveByokKey();
-  const usage = getByokDailyUsage(effectiveUid);
+  const usage = getByokDailyUsage(effectiveUid, cycle.refreshIntervalDays);
   const used = usage[feature] || 0;
   const remaining = Math.max(0, limit - used);
   return {
@@ -279,6 +552,12 @@ export function getByokQuotaStatus(feature: ByokQuotaFeature, uid?: string): Byo
     remaining,
     canUseFree: hasKey && remaining > 0,
     periodKey: usage.periodKey,
+    refreshIntervalDays: cycle.refreshIntervalDays,
+    cadenceLabelThai: cycle.cadenceLabelThai,
+    perCycleUnitThai: cycle.perCycleUnitThai,
+    currentCycleNounThai: cycle.currentCycleNounThai,
+    nextResetLabelThai: cycle.nextResetLabelThai,
+    daysUntilReset: cycle.daysUntilReset,
   };
 }
 
@@ -335,11 +614,13 @@ export function getStoredByokKey(): string | null {
  */
 export function clearLocalByokSession(): void {
   if (typeof window === 'undefined') return;
+  cachedRefreshDaysUid = null;
+  cachedRefreshDaysVal = null;
   try {
     localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {}
   window.dispatchEvent(new CustomEvent('byok_key_updated', { detail: { apiKey: null } }));
-  window.dispatchEvent(new CustomEvent('byok_quota_updated', { detail: createEmptyUsage(getPacificPeriodKey()) }));
+  window.dispatchEvent(new CustomEvent('byok_quota_updated', { detail: createEmptyUsage(getPacificPeriodKey(Date.now(), 5), 5) }));
 }
 
 /**

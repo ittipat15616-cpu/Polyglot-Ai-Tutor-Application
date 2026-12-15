@@ -8,6 +8,7 @@ import { getVocabData } from '../data/mockContent';
 import voaLessons from '../data/voa_lessons.json';
 import listeningLessons from '../data/listening_lessons.json';
 import { grammarTopics } from '../data/grammar_topics';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import AnnotatableImage from './AnnotatableImage';
 import AnnotationToolbar, { AnnotationState } from './AnnotationToolbar';
 import { saveModuleBookmark, loadModuleBookmark, ModuleBookmark } from '../services/userPersistence';
@@ -213,7 +214,6 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
           <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
             {/* Floating Toolbar */}
             <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-              
               <button 
                 onClick={() => setIsFullscreen(false)} 
                 title="ออกเต็มจอ"
@@ -221,6 +221,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
               >
                  <X size={24} />
               </button>
+              <FullscreenSnipButton variant="circle" />
             </div>
             <div className="flex-1 w-full overflow-hidden relative">
               <DocumentGallery type="courseware" folder={selectedCNBook ? `${selectedCNLevel}-${selectedCNBook}` : selectedCNLevel} prefix={`Lesson${selectedCNLesson}_`} enableAnnotation={true} />
@@ -592,6 +593,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
             >
                <X size={24} />
             </button>
+            <FullscreenSnipButton variant="circle" />
           </div>
           <div className="flex-1 w-full overflow-hidden relative">
             <DocumentGallery type="courseware" folder={folderName} prefix="page" enableAnnotation={true} />
@@ -689,13 +691,13 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
            <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
              {/* Floating Toolbar */}
              <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-               
                <button 
                  onClick={() => setIsFullscreen(false)} title="ออกเต็มจอ"
                  className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200"
                >
                   <X size={24} />
                </button>
+               <FullscreenSnipButton variant="circle" />
              </div>
              <div className="flex-1 w-full overflow-hidden relative">
                <DocumentGallery type="courseware" folder={folderName} prefix={prefix} enableAnnotation={true} />
@@ -802,6 +804,7 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
             >
                <X size={24} />
             </button>
+            <FullscreenSnipButton variant="circle" />
           </div>
           <div className="flex-1 w-full overflow-hidden relative">
             <DocumentGallery type="courseware" folder={folderName} prefix={`${folderName}_`} enableAnnotation={true} />
@@ -932,10 +935,10 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
         return (
           <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
             <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-              
               <button onClick={() => setIsFullscreen(false)} className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200">
                  <X size={24} />
               </button>
+              <FullscreenSnipButton variant="circle" />
             </div>
             <div className="flex-1 w-full overflow-hidden bg-gray-100 relative">
               <DocumentGallery type="courseware" folder={`en_speaking_conv/Lesson${selectedSpeakingLesson}`} prefix="page" enableAnnotation={true} />
@@ -1123,10 +1126,10 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
       return (
         <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
           <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-            
             <button onClick={() => setIsFullscreen(false)} className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200">
                <X size={24} />
             </button>
+            <FullscreenSnipButton variant="circle" />
           </div>
           <div className="flex-1 w-full overflow-hidden bg-gray-100 relative">
              <DocumentGallery type="courseware" folder={`en_writing/EN_Writing_Lesson_${selectedWritingLesson}`} prefix="page" enableAnnotation={true} />
@@ -1205,10 +1208,10 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
          return (
            <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
              <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-               
                <button onClick={() => setIsFullscreen(false)} title="ออกเต็มจอ" className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200">
                   <X size={24} />
                </button>
+               <FullscreenSnipButton variant="circle" />
              </div>
              <div className="flex-1 w-full overflow-hidden relative">
                <DocumentGallery type="courseware" folder={folderName} prefix={prefix} enableAnnotation={true} />
@@ -1306,11 +1309,12 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
     if (isFullscreen) {
       return (
         <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
-          <div className="absolute top-4 right-4 z-[60] flex items-center gap-3">
+          <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
             <button onClick={() => setIsFullscreen(false)} title="Close Fullscreen"
               className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200">
                <X size={24} />
             </button>
+            <FullscreenSnipButton variant="circle" />
           </div>
           <div className="flex-1 w-full overflow-hidden relative p-4">
             <DocumentGallery type="courseware" folder={folderName} prefix="page" enableAnnotation={true} prependNode={audioPlayerNode} />
@@ -1452,11 +1456,11 @@ export default function ExercisesArea({ activeLang, onAskPDF }: ExercisesAreaPro
       return (
         <div className="fixed inset-0 z-50 bg-gray-50 flex flex-col">
           <div className="absolute top-4 right-4 z-[60] flex flex-col items-center gap-3">
-            
             <button onClick={() => setIsFullscreen(false)} title="Close Fullscreen"
               className="w-12 h-12 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 transition-colors border border-gray-200">
                <X size={24} />
             </button>
+            <FullscreenSnipButton variant="circle" />
           </div>
           <div className="flex-1 w-full overflow-hidden relative">
             <DocumentGallery type="courseware" folder={folderName} prefix="page" enableAnnotation={true} prependNode={article.audioUrl ? (

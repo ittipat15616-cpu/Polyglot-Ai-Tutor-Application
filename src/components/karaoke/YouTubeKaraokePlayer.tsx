@@ -16,6 +16,7 @@ export interface YouTubePlayerHandle {
   togglePlay: () => void;
   setPlaybackRate: (rate: number) => void;
   getCurrentTime: () => number;
+  getPreciseCurrentTime: () => number;
 }
 
 interface YouTubeKaraokePlayerProps {
@@ -26,6 +27,8 @@ interface YouTubeKaraokePlayerProps {
   onPlayStateChange?: (isPlaying: boolean) => void;
   onDurationReady?: (durationSec: number) => void;
   onVideoSwitched?: (newVideoId: string) => void;
+  compact?: boolean;
+  fitContainer?: boolean;
 }
 
 function loadYouTubeIframeApi(): Promise<void> {
@@ -68,12 +71,20 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       onPlayStateChange,
       onDurationReady,
       onVideoSwitched,
+      compact = false,
+      fitContainer = false,
     },
     ref
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const playerRef = useRef<any>(null);
     const isPlayingRef = useRef(false);
+    // High-precision clock interpolation refs (eliminates YouTube's ~250ms getCurrentTime stepping)
+    const playbackRateRef = useRef<number>(playbackRate || 1);
+    const anchorVideoTimeRef = useRef<number>(0);
+    const anchorPerfNowRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const lastRawYtTimeRef = useRef<number>(0);
+
     const [activeVideoId, setActiveVideoId] = useState(videoId);
     const [altIndex, setAltIndex] = useState(0);
     const [embedError, setEmbedError] = useState<string | null>(null);
@@ -92,11 +103,70 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
     alternativeVideoIdsRef.current = alternativeVideoIds;
     const triedVideoIdsRef = useRef<Set<string>>(new Set([videoId]));
 
+    const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+    const setClockAnchor = (videoSec: number) => {
+      const safeSec = Math.max(0, Number.isFinite(videoSec) ? videoSec : 0);
+      anchorVideoTimeRef.current = safeSec;
+      anchorPerfNowRef.current = nowMs();
+      lastRawYtTimeRef.current = safeSec;
+    };
+
+    const computeInterpolatedTime = (): number => {
+      const p = playerRef.current;
+      let rawYt = anchorVideoTimeRef.current;
+      if (p && typeof p.getCurrentTime === 'function') {
+        try {
+          const polled = Number(p.getCurrentTime());
+          if (Number.isFinite(polled) && polled >= 0) {
+            rawYt = polled;
+          }
+        } catch {}
+      }
+
+      if (!isPlayingRef.current) {
+        setClockAnchor(rawYt);
+        return rawYt;
+      }
+
+      const tNow = nowMs();
+      const rate = playbackRateRef.current || 1;
+      const elapsedSec = Math.max(0, (tNow - anchorPerfNowRef.current) / 1000);
+      const predicted = anchorVideoTimeRef.current + elapsedSec * rate;
+
+      // Whenever YouTube advances its stepped raw clock (or user scrubbed/buffered),
+      // re-anchor cleanly if YouTube reported a new tick or drift exceeds 0.25s.
+      const ytTicked = Math.abs(rawYt - lastRawYtTimeRef.current) > 0.001;
+      const drift = rawYt - predicted;
+
+      if (Math.abs(drift) > 0.28) {
+        // Seek, stall, or buffer jump -> snap anchor to YouTube truth immediately
+        anchorVideoTimeRef.current = rawYt;
+        anchorPerfNowRef.current = tNow;
+        lastRawYtTimeRef.current = rawYt;
+        return rawYt;
+      }
+
+      if (ytTicked) {
+        // Smooth blend (65% YouTube tick + 35% predicted) avoids visual stutter while staying tightly locked
+        const blended = Math.max(0, rawYt * 0.65 + predicted * 0.35);
+        anchorVideoTimeRef.current = blended;
+        anchorPerfNowRef.current = tNow;
+        lastRawYtTimeRef.current = rawYt;
+        return blended;
+      }
+
+      // Clamp forward extrapolation to max 0.35s ahead of last raw YouTube clock in case video silently stalled
+      const clamped = Math.min(predicted, rawYt + 0.35 * Math.max(1, rate));
+      return Math.max(0, clamped);
+    };
+
     useEffect(() => {
       triedVideoIdsRef.current = new Set([videoId]);
       setActiveVideoId(videoId);
       setAltIndex(0);
       setEmbedError(null);
+      setClockAnchor(0);
     }, [videoId]);
 
     useImperativeHandle(ref, () => ({
@@ -104,6 +174,7 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
         const p = playerRef.current;
         if (!p || typeof p.seekTo !== 'function') return;
         const safeSec = Math.max(0, seconds);
+        setClockAnchor(safeSec);
         p.seekTo(safeSec, true);
         if (autoPlay && typeof p.playVideo === 'function') {
           p.playVideo();
@@ -124,6 +195,10 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
         }
       },
       setPlaybackRate(rate: number) {
+        const currentInterpolated = computeInterpolatedTime();
+        playbackRateRef.current = rate || 1;
+        anchorVideoTimeRef.current = currentInterpolated;
+        anchorPerfNowRef.current = nowMs();
         try {
           playerRef.current?.setPlaybackRate?.(rate);
         } catch {}
@@ -135,12 +210,16 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
           return 0;
         }
       },
+      getPreciseCurrentTime() {
+        return computeInterpolatedTime();
+      },
     }));
 
     useEffect(() => {
       let cancelled = false;
       setIsReady(false);
       setEmbedError(null);
+      setClockAnchor(0);
 
       loadYouTubeIframeApi().then(() => {
         if (cancelled || !containerRef.current) return;
@@ -177,7 +256,7 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
               if (cancelled) return;
               setIsReady(true);
               try {
-                e.target.setPlaybackRate(playbackRate);
+                e.target.setPlaybackRate(playbackRateRef.current);
                 const dur = Number(e.target.getDuration?.()) || 0;
                 if (dur > 0) onDurationReadyRef.current?.(dur);
               } catch {}
@@ -190,8 +269,19 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
               onPlayStateChangeRef.current?.(playing);
               try {
                 const t = Number(e.target.getCurrentTime?.()) || 0;
+                setClockAnchor(t);
                 onTimeUpdateRef.current(t, playing);
               } catch {}
+            },
+            onPlaybackRateChange: (e: any) => {
+              if (cancelled) return;
+              const newRate = Number(e?.data);
+              if (Number.isFinite(newRate) && newRate > 0) {
+                const cur = computeInterpolatedTime();
+                playbackRateRef.current = newRate;
+                anchorVideoTimeRef.current = cur;
+                anchorPerfNowRef.current = nowMs();
+              }
             },
             onError: (e: any) => {
               if (cancelled) return;
@@ -234,8 +324,13 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       };
     }, [activeVideoId]);
 
-    // Update playback speed seamlessly without reloading video
+    // Update playback speed seamlessly without reloading video and re-anchor clock cleanly
     useEffect(() => {
+      const cur = computeInterpolatedTime();
+      playbackRateRef.current = playbackRate || 1;
+      anchorVideoTimeRef.current = cur;
+      anchorPerfNowRef.current = nowMs();
+
       if (isReady && playerRef.current?.setPlaybackRate) {
         try {
           playerRef.current.setPlaybackRate(playbackRate);
@@ -243,19 +338,27 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       }
     }, [playbackRate, isReady]);
 
-    // High-precision 60ms time sync loop for smooth karaoke sweep
+    // High-precision 60fps requestAnimationFrame interpolation loop for silky karaoke word sweep
     useEffect(() => {
-      const timer = setInterval(() => {
-        const p = playerRef.current;
-        if (!p || typeof p.getCurrentTime !== 'function') return;
-        if (isPlayingRef.current) {
-          try {
-            const t = Number(p.getCurrentTime()) || 0;
-            onTimeUpdateRef.current(t, true);
-          } catch {}
+      let rafId = 0;
+      let lastEmitMs = 0;
+
+      const tick = (frameMs: number) => {
+        if (isPlayingRef.current && playerRef.current) {
+          // Emit at ~45-60fps (every >=16ms) for smooth CSS gradient sweep without excessive React churn
+          if (frameMs - lastEmitMs >= 16) {
+            lastEmitMs = frameMs;
+            const preciseSec = computeInterpolatedTime();
+            onTimeUpdateRef.current(preciseSec, true);
+          }
         }
-      }, 60);
-      return () => clearInterval(timer);
+        rafId = window.requestAnimationFrame(tick);
+      };
+
+      rafId = window.requestAnimationFrame(tick);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+      };
     }, []);
 
     const handleSwitchBackupVideo = () => {
@@ -271,7 +374,11 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
     const hasBackup = altIndex < alternativeVideoIds.length;
 
     return (
-      <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-slate-900 border border-slate-200 shadow-sm">
+      <div
+        className={`relative aspect-video shrink-0 overflow-hidden bg-slate-900 border border-slate-200 shadow-sm ${
+          fitContainer ? 'w-[min(100cqw,calc(100cqh*16/9))]' : 'w-full'
+        } ${compact ? 'rounded-xl' : 'rounded-2xl'}`}
+      >
         <div ref={containerRef} className="w-full h-full" />
 
         {/* Embed-disabled auto-recovery overlay */}

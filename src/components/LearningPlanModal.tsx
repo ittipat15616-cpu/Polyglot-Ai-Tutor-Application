@@ -219,8 +219,6 @@ export default function LearningPlanModal({
         srsTotalWords: 0,
         srsDueToday: 0,
         srsReviewedToday: 0,
-        mistakesActive: 0,
-        mistakesPracticedToday: 0,
         flashcardSessionsToday: 0,
         readingSessionsToday: 0,
         shadowingCountToday: 0,

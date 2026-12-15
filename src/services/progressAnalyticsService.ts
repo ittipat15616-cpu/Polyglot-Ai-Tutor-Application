@@ -1,6 +1,7 @@
 import { collection, getDocs } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import {
+  hasRecordAiWriting,
   loadAllGoodnotesStates,
   loadAllRoleplayProgress,
   loadFlashcardWordStates,
@@ -15,7 +16,6 @@ import {
   getWordMasteryStatus,
   syncWordbookWithFirestore,
 } from './wordbookService';
-import { syncMistakesWithFirestore } from './mistakeService';
 import { loadAllShadowingLogs, ShadowingDailyLog } from './shadowingService';
 import { syncReadingProgressWithFirestore } from './readingService';
 import { ReadingProgressEntry } from '../types/reading';
@@ -80,11 +80,8 @@ export interface ProgressDashboardData {
 
   gameTotalStars: number;
 
-  // Smart Mistake Notebook stats
-  mistakesTotal: number;
-  mistakesActive: number;
-  mistakesMastered: number;
-  mistakesMasteryPct: number;
+  // AI Writing mock exam evaluations count
+  aiWritingExamsCount: number;
 
   // Shadowing speaking practice
   shadowingPracticeCount: number;
@@ -215,7 +212,6 @@ export async function loadProgressDashboardData(
     flashcardStates,
     goodnotesStates,
     gameStarsMap,
-    allMistakes,
     shadowingLogs,
     readingProgressMap,
   ] = await Promise.all([
@@ -228,7 +224,6 @@ export async function loadProgressDashboardData(
     loadFlashcardWordStates().catch(() => ({ mastered: {}, review: {} })),
     loadAllGoodnotesStates(lang).catch(() => []),
     loadGameStageStars().catch(() => ({})),
-    syncMistakesWithFirestore().catch(() => []),
     loadAllShadowingLogs(lang).catch((): ShadowingDailyLog[] => []),
     syncReadingProgressWithFirestore().catch((): Record<string, ReadingProgressEntry> => ({})),
   ]);
@@ -372,15 +367,7 @@ export async function loadProgressDashboardData(
   for (const g of goodnotesStates) bumpDay(g.updatedAt, 1);
   for (const gs of gameRecords) bumpDay(gs.updatedAt, 1);
 
-  const langMistakes = allMistakes.filter((m) => m.lang === lang);
-  const mistakesTotal = langMistakes.length;
-  const mistakesMastered = langMistakes.filter((m) => m.status === 'mastered').length;
-  const mistakesActive = mistakesTotal - mistakesMastered;
-  const mistakesMasteryPct =
-    mistakesTotal > 0 ? Math.round((mistakesMastered / mistakesTotal) * 100) : 0;
-  for (const mk of langMistakes) {
-    if (mk.lastPracticedAt) bumpDay(mk.lastPracticedAt, 2);
-  }
+  const aiWritingExamsCount = langMockExams.filter(hasRecordAiWriting).length;
 
   let shadowingPracticeCount = 0;
   let shadowingAccSum = 0;
@@ -575,10 +562,7 @@ export async function loadProgressDashboardData(
     roleplayTotalStars,
     roleplayBestScore,
     gameTotalStars,
-    mistakesTotal,
-    mistakesActive,
-    mistakesMastered,
-    mistakesMasteryPct,
+    aiWritingExamsCount,
     shadowingPracticeCount,
     readingCompletedCount,
     skills,

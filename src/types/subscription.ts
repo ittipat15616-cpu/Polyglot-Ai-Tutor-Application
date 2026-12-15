@@ -112,15 +112,16 @@ export const LIFETIME_PACKAGES: LifetimePackageConfig[] = [
     bonusCredits: 200,
     grantsAllPages: true,
     grantsByokUnlimited: false,
-    description: 'จ่ายครั้งเดียว ปลดล็อกบทเรียน ข้อสอบ EN/CN, Mock Tests และทุกหน้าในแอปตลอดชีพ',
+    description: 'จ่ายครั้งเดียว ปลดล็อกทุกหน้า ทุกคลังศัพท์ระดับสูง เกลาประโยค คาราโอเกะ อ่านเรื่องสั้น สมุดคำศัพท์ & ประวัติ และ Mock Tests ตลอดชีพ',
     included: [
-      'ปลดล็อกเข้าใช้งานทุกหน้าในแอป 100% ตลอดชีพ (รวม Mock Tests, บทเรียน & ข้อสอบภาษาอังกฤษ)',
+      'ปลดล็อกเข้าใช้งานทุกหน้าในแอป 100% ตลอดชีพ (รวมคลังศัพท์ IELTS / C1-C2 / HSK 6-9, เกลาประโยคเจ้าของภาษา, คาราโอเกะ, อ่านเรื่องสั้น, สมุดคำศัพท์ & ประวัติ, Mock Tests และบทเรียน/ข้อสอบภาษาอังกฤษ)',
+      'ปลดล็อกสิทธิ์ใช้งานผู้ช่วยเสียง Gemini AI Guide นำทางและสั่งงานแอปด้วยเสียง (คิดเครดิต/BYOK อัตราเดียวกับการคอล AI)',
       'รับฟรี 200 เครดิตแบบไม่มีวันหมดอายุ ทันทีหลังยืนยันสลิป',
       'สิทธิ์คงอยู่ถาวร แม้จะสมัครแพ็กเกจรายเดือน/รายปีเพิ่มแล้วหมดอายุในภายหลัง',
     ],
     limitations: [
       'ไม่มีเครดิต AI รายเดือนเติมเพิ่ม (เติมเครดิตไม่หมดอายุ หรือสมัครรายเดือนเพิ่มได้ทุกเมื่อ)',
-      'ไม่รวมสิทธิ์คอล BYOK ฟรีไม่อั้น (หากไม่มีแพ็กสมาชิก/BYOK ตลอดชีพ จะคิดเรต Free 1 เครดิต/2 นาที และส่งไฟล์ 1 เครดิต/ครั้ง)',
+      'ไม่รวมสิทธิ์คอล BYOK ฟรีไม่อั้น และโควตา AI ฟรี BYOK จะนับรอบรีเฟรชแบบ Free Plan (ทุก 5 วัน) เว้นแต่จะมีแพ็กเกจรายเดือน/รายปี หรือซื้อ BYOK ตลอดชีพเพิ่มเติม',
     ],
   },
   {
@@ -131,15 +132,15 @@ export const LIFETIME_PACKAGES: LifetimePackageConfig[] = [
     bonusCredits: 300,
     grantsAllPages: false,
     grantsByokUnlimited: true,
-    description: 'สำหรับผู้ใช้ Gemini API Key ส่วนตัว (BYOK) คอลสดทุกโหมด & ส่งไฟล์ฟรีไม่อั้นเทียบเท่าแพ็ก Plus ตลอดชีพ',
+    description: 'สำหรับผู้ใช้ Gemini API Key ส่วนตัว (BYOK) คอลสดทุกโหมด & ส่งไฟล์ฟรีไม่อั้น + รีเฟรชโควตา BYOK ทุกวันเทียบเท่าแพ็ก Plus ตลอดชีพ',
     included: [
       'โหมด BYOK: คอลเสียง & วิดีโอคอลสดครบทั้ง 4 โหมด (คุย 1-1, Roleplay, AI คุยกันเอง, ห้องเรียน AI) 0 เครดิต ไม่อั้นตลอดชีพ',
-      'โหมด BYOK: อัปโหลดรูปภาพและไฟล์เอกสารระหว่างคอลฟรี 0 เครดิต ตลอดชีพ',
+      'โหมด BYOK: อัปโหลดรูปภาพและไฟล์เอกสารระหว่างคอลฟรี 0 เครดิต + รีเฟรชโควตา AI ฟรี BYOK ทุกวัน (เทียบเท่า Plus) ตลอดชีพ',
       'รับฟรี 300 เครดิตแบบไม่มีวันหมดอายุ ทันทีหลังยืนยันสลิป',
       'สิทธิ์คงอยู่ถาวร แม้ไม่ได้ต่อแพ็กเกจรายเดือน/รายปี',
     ],
     limitations: [
-      'ไม่ได้ปลดล็อกหน้าบทเรียน/ข้อสอบภาษาอังกฤษ และ Mock Tests (สิทธิ์หน้าเว็บยึดตามแพ็กเกจปัจจุบัน เช่น Free Plan)',
+      'ไม่ได้ปลดล็อกหน้าที่ล็อกสำหรับ Free Plan (คลังศัพท์ IELTS/C1-C2/HSK 6-9, เกลาประโยค, คาราโอเกะ, อ่านเรื่องสั้น, สมุดคำศัพท์ & ประวัติ, Mock Tests และบทเรียน/ข้อสอบ EN — สิทธิ์หน้าเว็บยึดตามแพ็กเกจปัจจุบัน)',
       'ไม่มีเครดิต AI รายเดือนเติมเพิ่ม และต้องเชื่อมต่อ Gemini API Key ส่วนตัวจึงจะใช้สิทธิ์คอลฟรีไม่อั้น',
     ],
   },
@@ -153,10 +154,10 @@ export const LIFETIME_PACKAGES: LifetimePackageConfig[] = [
     grantsByokUnlimited: true,
     highlight: true,
     savingsNote: 'ประหยัดกว่าซื้อแยก (1,390 + 1,590 = 2,980฿) ถึง 390฿',
-    description: 'จบครบในครั้งเดียว ทั้งปลดล็อกทุกหน้าตลอดชีพ + BYOK คอลและส่งไฟล์ฟรีไม่อั้นตลอดชีพ',
+    description: 'จบครบในครั้งเดียว ทั้งปลดล็อกทุกหน้าตลอดชีพ + BYOK คอลและส่งไฟล์ฟรีไม่อั้น + รีเฟรชโควตา BYOK ทุกวันตลอดชีพ',
     included: [
-      'ปลดล็อกเข้าใช้งานทุกหน้าในแอป 100% ตลอดชีพ (Mock Tests, บทเรียน & ข้อสอบ EN/CN ครบ)',
-      'โหมด BYOK: คอลเสียง & วิดีโอคอลสดครบทั้ง 4 โหมด 0 เครดิต ไม่อั้น + ส่งรูป/ไฟล์ฟรีตลอดชีพ (เทียบเท่าแพ็ก Plus 199฿)',
+      'ปลดล็อกเข้าใช้งานทุกหน้าในแอป 100% ตลอดชีพ + ผู้ช่วยเสียง Gemini AI Guide สั่งงานแอปและดูหน้าจอช่วยแนะนำ (คิดสิทธิ์ BYOK ฟรีไม่อั้นเหมือนคอล AI)',
+      'โหมด BYOK: คอลเสียง & วิดีโอคอลสดครบทั้ง 4 โหมด + Gemini AI Guide 0 เครดิต ไม่อั้น + ส่งรูป/ไฟล์ฟรี + รีเฟรชโควตา AI ฟรี BYOK ทุกวันตลอดชีพ (เทียบเท่าแพ็ก Plus 199฿)',
       'รับฟรี 500 เครดิตแบบไม่มีวันหมดอายุ ทันทีหลังยืนยันสลิป',
       'จ่ายครั้งเดียวจบ สิทธิ์ทั้ง 2 อย่างคงอยู่ถาวรตลอดชีพ',
     ],
@@ -174,12 +175,12 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     name: 'Testing Plan',
     price: 0,
     dailyCredits: 0,
-    description: 'แพ็กเกจทดลองสำหรับบัญชีใหม่ ปลดล็อคทุกหน้า 1 เดือน (30 วัน) + สิทธิ์คอล BYOK แบบ Plus ฟรีไม่อั้น (ไม่มีเครดิตแถมฟรี)',
+    description: 'แพ็กเกจทดลองสำหรับบัญชีใหม่ ปลดล็อกทุกหน้า 1 เดือน (30 วัน) + สิทธิ์คอลและรีเฟรชโควตา BYOK ระดับ Plus ฟรีทุกวัน (ไม่มีเครดิตแถมฟรี)',
     badgeColor: 'bg-teal-100 text-teal-800 border-teal-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคเข้าใช้งานได้ทุกหน้าเป็นเวลา 1 เดือนเต็ม (30 วัน) รวม Mock Tests, คาราโอเกะ & เนื้อหา EN',
-      'สิทธิ์ BYOK ระดับ Plus (199฿): คอลเสียง & วิดีโอคอล AI ทุกโหมด 0 เครดิต (ไม่อั้น) + อัปโหลดรูป/ไฟล์ฟรี',
+      'ปลดล็อกเข้าใช้งานได้ทุกหน้าเป็นเวลา 1 เดือนเต็ม (30 วัน) + ผู้ช่วยเสียง Gemini AI Guide สั่งงานแอปด้วยเสียง',
+      'สิทธิ์ BYOK ระดับ Plus (199฿): คอลเสียง & วิดีโอคอล AI ทุกโหมด + Gemini AI Guide 0 เครดิต (ไม่อั้น) + ส่งรูป/ไฟล์ฟรี + โควตา AI ฟรี BYOK รีเฟรชทุกวัน',
       'ไม่มีเครดิต AI แถมฟรี (สามารถใช้โหมด BYOK หรือเติมเครดิต/อัปเกรดแพ็กเกจได้ทันที)',
       'จำกัดสิทธิ์ทดลองฟรี 1 บัญชีต่ออุปกรณ์ และเมื่อครบ 30 วันจะสลับเป็น Free Plan โดยเครดิตที่เติมไว้ยังอยู่ครบ'
     ]
@@ -189,15 +190,15 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     name: 'Free Plan',
     price: 0,
     dailyCredits: 0,
-    description: 'ใช้งานคลังคำศัพท์ แฟลชการ์ด คัดศัพท์ สอบศัพท์ เกมคำศัพท์ และคลังเพลงคาราโอเกะฟรี ทั้งจีนและอังกฤษ',
+    description: 'ใช้งานคลังคำศัพท์พื้นฐาน (CEFR A1-B2, HSK 1-5), แฟลชการ์ด, คัดศัพท์, สอบศัพท์, เกมคำศัพท์, แปลข้อความ/รูปภาพ และบทเรียน/ข้อสอบภาษาจีนฟรี',
     badgeColor: 'bg-slate-100 text-slate-700 border-slate-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'karaoke', 'reading', 'study_hub', 'contact', 'call'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'community', 'contact', 'call'],
     features: [
-      'ใช้งานฟรี 100%: คลังคำศัพท์ แฟลชการ์ด คัดศัพท์ สอบศัพท์ เกมคำศัพท์ และคลังเพลงคาราโอเกะ (EN & CN)',
+      'ใช้งานฟรี: คลังศัพท์ (CEFR A1-B2, HSK 1-5), แฟลชการ์ด, คัดศัพท์, สอบศัพท์, เกมคำศัพท์ และแปลข้อความ/รูปภาพ (EN & CN)',
       'เข้าเรียนบทเรียนและทำข้อสอบภาษาจีนได้ฟรี (CN)',
-      'โหมด BYOK (คอลสดทุกโหมด): คอล/วิดีโอคอล 1 เครดิต / 2 นาที • อัปโหลดรูปหรือไฟล์ 1 เครดิต / ครั้ง',
-      'สิทธิ์รายวัน BYOK: สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 10 • อธิบายคำเพลง 100 • Roleplay สร้างด่าน 30/สรุป 100 ต่อวัน',
-      'ล็อคเฉพาะระบบจำลองสอบ (Mock Tests) และบทเรียน/ข้อสอบภาษาอังกฤษ'
+      'โหมด BYOK: คอลสดทุกโหมด 1 เครดิต / 2 นาที • อัปโหลดรูป/ไฟล์ 1 เครดิต / ครั้ง',
+      'โควตา AI ฟรี BYOK รีเฟรชทุก 5 วัน (สอบศัพท์ 10 • แปล AI 80 • Roleplay สร้างด่าน 15/สรุป 50 • ฝึกพูดตาม 50 ฯลฯ)',
+      'ล็อก: คลังศัพท์ IELTS / C1-C2 / HSK 6 & 7-9, โหมดเกลาประโยคเจ้าของภาษา, โรงหนังภาษา, คาราโอเกะ, อ่านข่าว/เรื่องสั้น, สมุดคำศัพท์ & ประวัติ, Mock Tests และบทเรียน/ข้อสอบภาษาอังกฤษ'
     ]
   },
   STARTER: {
@@ -205,14 +206,14 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     name: 'Starter Plan',
     price: 69,
     dailyCredits: 50,
-    description: 'เริ่มต้นสุดคุ้ม ปลดล็อคทุกหน้า 100% พร้อม 50 เครดิต AI / เดือน (อายุ 30 วัน)',
+    description: 'เริ่มต้นสุดคุ้ม ปลดล็อกทุกหน้า 100% พร้อม 50 เครดิต AI / เดือน (อายุ 30 วัน) + โควตา BYOK รีเฟรชทุก 3 วัน',
     badgeColor: 'bg-blue-100 text-blue-800 border-blue-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100% รวมระบบจำลองสอบ (Mock Tests), คาราโอเกะ และเนื้อหาภาษาอังกฤษ',
+      'ปลดล็อกทุกหน้า 100% + ผู้ช่วยเสียง Gemini AI Guide นำทางและสั่งงานแอปด้วยเสียง (คิดเครดิต/BYOK เรตเดียวกับคอล AI)',
       '⚡ รับ 50 เครดิต AI / เดือน ใช้ได้ตลอด 30 วัน (หมดอายุพร้อมแพ็กเกจ)',
-      'โหมด BYOK (คอลสดทุกโหมด): คอล/วิดีโอคอล 1 เครดิต / 3 นาที • อัปโหลดรูป/ไฟล์ทุกๆ 3 ครั้ง หัก 1 เครดิต (นับสะสมต่อบัญชี)',
-      'สิทธิ์รายวัน BYOK: สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 10 • อธิบายคำเพลง 100 • Roleplay สร้างด่าน 30 ต่อวัน'
+      'โหมด BYOK (คอลสดทุกโหมด & AI Guide): 1 เครดิต / 3 นาที • อัปโหลดรูป/ไฟล์ทุกๆ 3 ครั้ง หัก 1 เครดิต (นับสะสมต่อบัญชี)',
+      'โควตา AI ฟรี BYOK รีเฟรชทุก 3 วัน (สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 5 • แปล AI 80 ฯลฯ) — อัปเกรดแล้วรีเฟรชเต็มทันที'
     ]
   },
   BASIC: {
@@ -220,14 +221,14 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     name: 'Basic Plan',
     price: 129,
     dailyCredits: 120,
-    description: 'ยอดนิยมสำหรับเรียนต่อเนื่อง ปลดล็อคทุกหน้า พร้อม 120 เครดิต AI / เดือน (อายุ 30 วัน)',
+    description: 'ยอดนิยมสำหรับเรียนต่อเนื่อง ปลดล็อกทุกหน้า พร้อม 120 เครดิต AI / เดือน (อายุ 30 วัน) + โควตา BYOK รีเฟรชทุก 2 วัน',
     badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100% รวมระบบจำลองสอบ (Mock Tests), คาราโอเกะ และเนื้อหาภาษาอังกฤษ',
+      'ปลดล็อกทุกหน้า 100% + ผู้ช่วยเสียง Gemini AI Guide นำทางและสั่งงานแอปด้วยเสียง (คิดเครดิต/BYOK เรตเดียวกับคอล AI)',
       '⚡ รับ 120 เครดิต AI / เดือน ใช้ได้ตลอด 30 วัน (หมดอายุพร้อมแพ็กเกจ)',
-      'โหมด BYOK (คอลสดทุกโหมด): คอล/วิดีโอคอล 1 เครดิต / 5 นาที • อัปโหลดรูปภาพ/ไฟล์ ฟรี 0 เครดิต!',
-      'สิทธิ์รายวัน BYOK: สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 10 • อธิบายคำเพลง 100 • Roleplay สร้างด่าน 30 ต่อวัน'
+      'โหมด BYOK (คอลสดทุกโหมด & AI Guide): 1 เครดิต / 5 นาที • อัปโหลดรูปภาพ/ไฟล์ ฟรี 0 เครดิต!',
+      'โควตา AI ฟรี BYOK รีเฟรชทุก 2 วัน (สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 5 • แปล AI 80 ฯลฯ) — อัปเกรดแล้วรีเฟรชเต็มทันที'
     ]
   },
   PLUS: {
@@ -235,14 +236,14 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     name: 'Plus Plan',
     price: 199,
     dailyCredits: 200,
-    description: 'คุ้มค่าที่สุดสำหรับฝึกฝนเต็มที่ ปลดล็อคทุกหน้า พร้อม 200 เครดิต AI / เดือน + คอล BYOK ฟรีไม่อั้น!',
+    description: 'คุ้มค่าที่สุดสำหรับฝึกฝนเต็มที่ ปลดล็อกทุกหน้า พร้อม 200 เครดิต AI / เดือน + คอล BYOK & AI Guide ฟรีไม่อั้น!',
     badgeColor: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100% รวมระบบจำลองสอบ (Mock Tests), คาราโอเกะ และเนื้อหาภาษาอังกฤษ',
+      'ปลดล็อกทุกหน้า 100% + ผู้ช่วยเสียง Gemini AI Guide นำทางและสั่งงานแอปด้วยเสียงเต็มรูปแบบ',
       '⚡ รับ 200 เครดิต AI / เดือน ใช้ได้ตลอด 30 วัน (หมดอายุพร้อมแพ็กเกจ)',
-      'โหมด BYOK (คอลสดทุกโหมด): คอล/วิดีโอคอล 0 เครดิต (Unlimited ฟรีไม่อั้น!) • อัปโหลดรูปภาพ/ไฟล์ ฟรี!',
-      'สิทธิ์รายวัน BYOK: สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 10 • อธิบายคำเพลง 100 • Roleplay สร้างด่าน 30 ต่อวัน'
+      'โหมด BYOK (คอลสดทุกโหมด & AI Guide): 0 เครดิต (Unlimited ฟรีไม่อั้น!) • อัปโหลดรูปภาพ/ไฟล์ ฟรี!',
+      'โควตา AI ฟรี BYOK รีเฟรชทุกวัน (สอบศัพท์ 10 • ตรวจข้อสอบ 3 • แปลเพลงใหม่ 5 • แปล AI 80 ฯลฯ) — อัปเกรดแล้วรีเฟรชเต็มทันที'
     ]
   },
   // Legacy & Owner VIP tiers (hidden from customer purchase options; retained for Firestore backward compatibility)
@@ -253,10 +254,10 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     dailyCredits: 90,
     description: 'แพ็กเกจเดิมในระบบ (เปิดครบทุกฟีเจอร์)',
     badgeColor: 'bg-purple-100 text-purple-800 border-purple-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100%',
-      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + สิทธิ์รายวันครบ'
+      'ปลดล็อกทุกหน้า 100%',
+      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + โควตา AI รีเฟรชทุกวัน'
     ],
     isLegacy: true
   },
@@ -267,10 +268,10 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     dailyCredits: 120,
     description: 'แพ็กเกจเดิมในระบบ (เปิดครบทุกฟีเจอร์)',
     badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100%',
-      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + สิทธิ์รายวันครบ'
+      'ปลดล็อกทุกหน้า 100%',
+      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + โควตา AI รีเฟรชทุกวัน'
     ],
     isLegacy: true
   },
@@ -281,10 +282,10 @@ export const TIER_CONFIGS: Record<SubscriptionTier, TierConfig> = {
     dailyCredits: 200,
     description: 'สิทธิ์เจ้าของระบบ (ตลอดชีพ)',
     badgeColor: 'bg-amber-100 text-amber-900 border-amber-300',
-    allowedTabs: ['lessons', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'karaoke', 'reading', 'study_hub', 'call', 'contact'],
+    allowedTabs: ['lessons', 'placement', 'flashcards', 'vocab', 'vocab_exam', 'vocab_games', 'translate', 'exercises', 'exams', 'mocktests', 'cinema', 'karaoke', 'reading', 'study_hub', 'community', 'call', 'contact'],
     features: [
-      'ปลดล็อคทุกหน้า 100% ตลอดชีพ',
-      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + สิทธิ์รายวันครบ'
+      'ปลดล็อกทุกหน้า 100% ตลอดชีพ',
+      'รองรับ BYOK: คอล AI ฟรีไม่อั้น (0 เครดิต) + อัปโหลดรูป/ไฟล์ฟรี + โควตา AI รีเฟรชทุกวัน'
     ],
     isLegacy: true
   }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import {
   ArrowDown,
   ArrowRight,
@@ -61,6 +62,13 @@ import {
 } from '../services/callHistoryService';
 import type { CallHistoryStudySheet } from '../types/callHistory';
 import { DUO_VOICE_OPTIONS, type DuoVoiceName } from '../data/duoScenarios';
+import {
+  acquireLiveSessionLock,
+  releaseLiveSessionLock,
+  forceStopActiveLiveSession,
+  subscribeLiveSessionLock,
+  type ActiveLiveSessionInfo,
+} from '../utils/liveSessionLock';
 import {
   CLASSROOM_ROLE_PRESETS,
   type ClassroomConfig,
@@ -457,6 +465,7 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
         try { void outputAudioCtxRef.current.close(); } catch {}
         outputAudioCtxRef.current = null;
       }
+      releaseLiveSessionLock('classroom_studio');
 
       const capturedTranscript = transcriptRef.current.filter((t) => t.text.trim().length > 0);
       const capturedDuration = durationRef.current;
@@ -966,11 +975,33 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
     });
   };
 
+  const [liveLockConflict, setLiveLockConflict] = useState<ActiveLiveSessionInfo | null>(null);
+
+  useEffect(() => {
+    return subscribeLiveSessionLock((session) => {
+      if (session && session.owner !== 'classroom_studio') {
+        setLiveLockConflict(session);
+      } else {
+        setLiveLockConflict(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      releaseLiveSessionLock('classroom_studio');
+    };
+  }, []);
+
   // ── Start Live Classroom Session ──
-  const handleStartClassroom = async () => {
+  const handleStartClassroom = async (forceSwitch = false) => {
     if (!auth.currentUser) {
       onOpenLoginModal();
       return;
+    }
+
+    if (forceSwitch) {
+      forceStopActiveLiveSession();
     }
 
     const effectiveTitle =
@@ -980,6 +1011,16 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
 
     if (!effectiveTitle && !material && !pastedNotes.trim()) {
       setLiveError('กรุณาอัปโหลดไฟล์ PDF/รูปภาพ หรือพิมพ์ชื่อวิชา/เนื้อหาที่อยากให้อาจารย์สอนก่อนเริ่มครับ');
+      return;
+    }
+
+    const lock = acquireLiveSessionLock('classroom_studio', () => {
+      teardownSession(false);
+    });
+    if (!lock.ok) {
+      setLiveError(
+        `ไม่สามารถเริ่มห้องเรียน AI ได้ เพราะกำลังใช้งาน "${lock.active.labelTh}" อยู่ กรุณาวางสายที่ค้างอยู่ก่อนครับ`
+      );
       return;
     }
 
@@ -2592,6 +2633,9 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
+
+                <div className="w-px h-5 bg-slate-700/80 mx-0.5" aria-hidden="true" />
+                <FullscreenSnipButton variant="dark" className="py-1.5 text-xs" />
               </div>
 
               {/* Subtle Top-Center Toast only while reconnecting or switching pages */}
@@ -2808,8 +2852,19 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
       {hiddenFileInput}
       <div className="max-w-5xl mx-auto space-y-5 pb-6">
         {(liveError || fileError) && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 flex items-center justify-between gap-3">
-            <span>{liveError || fileError}</span>
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex-1 flex flex-wrap items-center gap-2">
+              <span>{liveError || fileError}</span>
+              {liveError && liveLockConflict && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartClassroom(true)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  วางสายเดิมแล้วเข้าห้องเรียน
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {

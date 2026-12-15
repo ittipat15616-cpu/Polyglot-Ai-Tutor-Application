@@ -77,8 +77,8 @@ export default function MockTestResult({ structure, resultData, usedByok, byokQu
                 <Key size={14} className="shrink-0" />
                 <span>
                   {usedByok
-                    ? `ตรวจพาร์ทเขียนด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK) • สิทธิ์ตรวจข้อสอบวันนี้เหลือ ${liveQuota.remaining}/${liveQuota.limit} ครั้ง`
-                    : `สิทธิ์ฟรี BYOK ตรวจข้อสอบวันนี้: เหลือ ${liveQuota.remaining}/${liveQuota.limit} ครั้ง`}
+                    ? `ตรวจพาร์ทเขียนด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK) • สิทธิ์ตรวจข้อสอบ${liveQuota.currentCycleNounThai}เหลือ ${liveQuota.remaining}/${liveQuota.limit} ครั้ง`
+                    : `สิทธิ์ฟรี BYOK ตรวจข้อสอบ${liveQuota.currentCycleNounThai}: เหลือ ${liveQuota.remaining}/${liveQuota.limit} ครั้ง`}
                 </span>
               </div>
             )}

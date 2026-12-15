@@ -4,12 +4,12 @@ import {
   Award,
   BookMarked,
   Calendar,
+  FileCheck2,
   Flame,
   Loader2,
   Music,
   RefreshCw,
   Share2,
-  ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -24,7 +24,7 @@ interface ProgressDashboardViewProps {
   lang: WordbookLang;
   userName?: string;
   onOpenWordbookDue?: () => void;
-  onOpenMistakes?: () => void;
+  onOpenExamResults?: () => void;
   onNavigateTab?: (tabId: string) => void;
 }
 
@@ -269,7 +269,7 @@ export const ProgressDashboardView: React.FC<ProgressDashboardViewProps> = ({
   lang,
   userName,
   onOpenWordbookDue,
-  onOpenMistakes,
+  onOpenExamResults,
   onNavigateTab,
 }) => {
   const isChinese = lang === 'CN';
@@ -293,12 +293,12 @@ export const ProgressDashboardView: React.FC<ProgressDashboardViewProps> = ({
       loadProgressDashboardData(lang).then(setData).catch(() => {});
     };
     window.addEventListener('wordbook_updated', onDataChange);
-    window.addEventListener('mistakes_updated', onDataChange);
+    window.addEventListener('mock_results_updated', onDataChange);
     window.addEventListener('shadowing_updated', onDataChange);
     window.addEventListener('reading_updated', onDataChange);
     return () => {
       window.removeEventListener('wordbook_updated', onDataChange);
-      window.removeEventListener('mistakes_updated', onDataChange);
+      window.removeEventListener('mock_results_updated', onDataChange);
       window.removeEventListener('shadowing_updated', onDataChange);
       window.removeEventListener('reading_updated', onDataChange);
     };
@@ -423,32 +423,31 @@ export const ProgressDashboardView: React.FC<ProgressDashboardViewProps> = ({
         </div>
       </div>
 
-      {/* Mistake Notebook Mastery Strip (shown when user has logged mistakes) */}
-      {data.mistakesTotal > 0 && (
+      {/* Exam Results & AI Writing Archive Strip (shown when user has mock test records) */}
+      {data.mockExamsCount > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
-              <ShieldCheck size={20} />
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center shrink-0">
+              <FileCheck2 size={20} />
             </div>
             <div className="min-w-0">
               <div className="text-sm font-extrabold text-slate-900 tabular-nums">
-                กำจัดจุดอ่อนไปแล้ว {data.mistakesMasteryPct}% ({data.mistakesMastered}/{data.mistakesTotal} ข้อ)
+                บันทึกผลจำลองสอบแล้ว {data.mockExamsCount} ชุด
+                {data.aiWritingExamsCount > 0 && ` · มีผลตรวจข้อเขียน AI ${data.aiWritingExamsCount} ชุด`}
               </div>
-              <div className="text-xs text-slate-500 tabular-nums">
-                {data.mistakesActive > 0
-                  ? `ยังเหลือจุดอ่อนรอซ่อมอีก ${data.mistakesActive} ข้อ`
-                  : 'ยอดเยี่ยมมาก! คุณซ่อมจุดอ่อนที่มีอยู่ผ่านครบทุกข้อแล้ว'}
+              <div className="text-xs text-slate-500">
+                ย้อนดูคะแนนรายพาร์ท งานเขียนที่ส่ง และคำแนะนำจาก AI ได้ทุกเมื่อ
               </div>
             </div>
           </div>
 
-          {onOpenMistakes && (
+          {onOpenExamResults && (
             <button
               type="button"
-              onClick={onOpenMistakes}
+              onClick={onOpenExamResults}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shrink-0 cursor-pointer"
             >
-              <span>{data.mistakesActive > 0 ? 'ไปติวซ่อมจุดอ่อน' : 'ดูสมุดจุดอ่อน'}</span>
+              <span>ดูบันทึกผลสอบ</span>
               <ArrowUpRight size={13} />
             </button>
           )}

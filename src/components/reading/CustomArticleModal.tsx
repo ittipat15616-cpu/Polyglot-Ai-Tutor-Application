@@ -112,6 +112,11 @@ export default function CustomArticleModal({
           setIsAnalyzing(false);
           return;
         }
+        if (mode === 'byok' && result.isServiceUnavailable503) {
+          setIsAnalyzing(false);
+          setFallbackReason('byok_google_503');
+          return;
+        }
         if (mode === 'byok' && (result.isQuota429 || result.byokInvalidKey)) {
           setIsAnalyzing(false);
           setFallbackReason('byok_google_429');
@@ -355,6 +360,7 @@ export default function CustomArticleModal({
         reason={fallbackReason || 'no_byok_credit_confirm'}
         creditCost={CREDIT_COST}
         onUseCredits={() => runAnalysis('credits')}
+        onRetryByok={() => runAnalysis('byok')}
         isBusy={isAnalyzing}
       />
     </>

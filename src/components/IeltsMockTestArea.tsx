@@ -8,8 +8,7 @@ import IeltsMockTestResult from './IeltsMockTestResult';
 import ByokQuotaFallbackModal, { QuotaFallbackReason } from './ByokQuotaFallbackModal';
 import { gradeIeltsExam, IeltsGradeResult } from '../utils/ieltsGrading';
 import { gradeWritingTask, gradeSpeaking, AiGradingResult } from '../utils/AiGradingService';
-import { saveMockTestResult } from '../services/userPersistence';
-import { logMistakesBatch } from '../services/mistakeService';
+import { saveMockTestResult, WritingEvaluationItem } from '../services/userPersistence';
 import { applyServerSubscriptionSnapshot, deductCredit, loadUserSubscription } from '../services/subscriptionService';
 import { auth } from '../firebase';
 import { openLoginModal } from '../services/authHeaders';
@@ -233,6 +232,30 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
 
       setResult(finalResult as any);
 
+      const writingEvaluations: WritingEvaluationItem[] = [];
+      if (activeSkill === 'writing') {
+        const t1 = String(answersRef.current['task1'] || '').trim();
+        const t2 = String(answersRef.current['task2'] || '').trim();
+        if (t1) {
+          writingEvaluations.push({
+            itemLabel: 'IELTS Writing Task 1',
+            questionNumber: 'task1',
+            promptHint: 'Academic Writing Task 1',
+            studentAnswer: t1,
+            aiFeedback: '',
+          });
+        }
+        if (t2) {
+          writingEvaluations.push({
+            itemLabel: 'IELTS Writing Task 2',
+            questionNumber: 'task2',
+            promptHint: 'Academic Writing Task 2 (Essay)',
+            studentAnswer: t2,
+            aiFeedback: '',
+          });
+        }
+      }
+
       await saveMockTestResult({
         examId: normalizedExamId,
         title: `จำลองสอบ IELTS (${normalizedExamId.replace(/_/g, ' ')})`,
@@ -240,33 +263,15 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
         level: 'IELTS',
         part: activeSkill.toUpperCase(),
         score: finalResult.bandScore || finalResult.rawScore || 0,
-        maxScore: finalResult.totalQuestions || 9.0,
+        maxScore: activeSkill === 'writing' || activeSkill === 'speaking' ? 9.0 : finalResult.totalQuestions || 9.0,
         isPass: (finalResult.bandScore || 0) >= 6.0,
+        hasAiWriting: activeSkill === 'writing',
+        writingEvaluations: writingEvaluations.length > 0 ? writingEvaluations : undefined,
         aiFeedback: finalResult.feedback,
         strengths: finalResult.strengths,
         weaknesses: finalResult.weaknesses,
-        resultsBreakdown: finalResult.answers,
         createdAt: Date.now()
       });
-
-      // Auto-capture wrong attempted IELTS Listening/Reading answers into Smart Mistake Notebook
-      if (finalResult?.details && typeof finalResult.details === 'object') {
-        const wrongIelts = Object.entries(finalResult.details as Record<string, any>)
-          .filter(([, d]) => d && !d.isCorrect && String(d.userAnswer || '').trim() !== '')
-          .slice(0, 35)
-          .map(([qNum, d]) => ({
-            lang: 'EN' as const,
-            source: 'mock_test' as const,
-            sourceLabel: `IELTS ${activeSkill.toUpperCase()} (${normalizedExamId.replace(/_/g, ' ')})`,
-            prompt: `IELTS ${activeSkill.toUpperCase()} (${normalizedExamId.replace(/_/g, ' ')}) • ข้อที่ ${qNum}`,
-            userWrongAnswer: String(d.userAnswer || ''),
-            correctAnswer: String(d.correctAnswer || ''),
-            explanationTh: d.explanation ? String(d.explanation) : undefined,
-          }));
-        if (wrongIelts.length > 0) {
-          logMistakesBatch(wrongIelts).catch(() => {});
-        }
-      }
     } catch (err: any) {
       console.error(err);
       if (isAiSkill && !shouldTryByok) {
@@ -283,6 +288,10 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
       }
       if (shouldTryByok && (err?.byokQuotaExhausted || err?.byokInvalidKey || err?.status === 429)) {
         setFallbackModal({ open: true, reason: 'byok_google_429' });
+        return;
+      }
+      if (shouldTryByok && (err?.serviceUnavailable || err?.status === 503 || err?.status === 504)) {
+        setFallbackModal({ open: true, reason: 'byok_google_503' });
         return;
       }
       setErrorMessage(err?.message || 'เกิดข้อผิดพลาดในการตรวจข้อสอบ กรุณาลองใหม่อีกครั้ง');
@@ -309,7 +318,7 @@ export default function IeltsMockTestArea({ examId, initialSkill, onBack }: Ielt
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold mb-6">
               <Key size={14} className="text-emerald-600 shrink-0" />
               <span>
-                สิทธิ์ฟรี BYOK ตรวจข้อสอบ AI (Writing / Speaking) วันนี้: เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง
+                สิทธิ์ฟรี BYOK ตรวจข้อสอบ AI (Writing / Speaking) {byokQuota.currentCycleNounThai}: เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง ({byokQuota.cadenceLabelThai})
               </span>
             </div>
           )}
@@ -568,8 +577,8 @@ const WRITING_SPECIFIC_PAGES: number[] = [1, 3];
                 }`}>
                   <Key size={13} />
                   {byokQuota.canUseFree
-                    ? `BYOK ฟรีตรวจ Speaking เหลือ ${byokQuota.remaining}/${byokQuota.limit} ครั้งวันนี้`
-                    : `BYOK ครบโควตาวันนี้ (เหลือ 0/${byokQuota.limit})`}
+                    ? `BYOK ฟรีตรวจ Speaking เหลือ ${byokQuota.remaining}/${byokQuota.limit} ครั้ง${byokQuota.currentCycleNounThai}`
+                    : `BYOK ครบโควตา${byokQuota.currentCycleNounThai} (เหลือ 0/${byokQuota.limit})`}
                 </span>
               )}
               <h3 className="text-2xl font-bold text-rose-900 mb-6">{audioLabel}</h3>
@@ -647,7 +656,7 @@ const WRITING_SPECIFIC_PAGES: number[] = [1, 3];
                     : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}>
                   <Key size={12} />
-                  {byokQuota.canUseFree ? `BYOK ฟรี ${byokQuota.remaining}/${byokQuota.limit}` : 'BYOK ครบโควตาวันนี้'}
+                  {byokQuota.canUseFree ? `BYOK ฟรี ${byokQuota.remaining}/${byokQuota.limit}` : `BYOK ครบโควตา${byokQuota.currentCycleNounThai}`}
                 </span>
               )}
             </h3>
@@ -695,7 +704,7 @@ const WRITING_SPECIFIC_PAGES: number[] = [1, 3];
             <p className="text-sm text-slate-600 leading-relaxed">
               {activeSkill === 'writing' || activeSkill === 'speaking'
                 ? byokQuota.canUseFree
-                  ? `ระบบจะใช้สิทธิ์ฟรี BYOK (เหลือ ${byokQuota.remaining}/${byokQuota.limit} ครั้งวันนี้ • 0 เครดิต) ในการตรวจข้อสอบ`
+                  ? `ระบบจะใช้สิทธิ์ฟรี BYOK (เหลือ ${byokQuota.remaining}/${byokQuota.limit} ครั้ง${byokQuota.currentCycleNounThai} • 0 เครดิต) ในการตรวจข้อสอบ`
                   : 'ระบบจะใช้ 3 เครดิตในการตรวจข้อสอบด้วย AI'
                 : 'พาร์ท Listening / Reading ตรวจเฉลยอัตโนมัติฟรี 0 เครดิต'}
             </p>
@@ -733,6 +742,14 @@ const WRITING_SPECIFIC_PAGES: number[] = [1, 3];
           setFallbackModal((prev) => ({ ...prev, open: false }));
           handleSubmit(true);
         }}
+        onRetryByok={
+          fallbackModal.reason === 'byok_google_503'
+            ? () => {
+                setFallbackModal((prev) => ({ ...prev, open: false }));
+                handleSubmit(false);
+              }
+            : undefined
+        }
       />
     </div>
   );

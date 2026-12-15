@@ -1,13 +1,14 @@
 import React, { useState, useCallback } from 'react';
 import { getFirebaseStorageUrl } from '../utils/firebaseStorage';
 import { 
-  ChevronLeft, BookOpen, GraduationCap, ArrowRight, Volume2, Bot, CheckCircle2, XCircle, Bookmark, BookmarkCheck, Play, Mic
+  ChevronLeft, BookOpen, GraduationCap, ArrowRight, Volume2, Bot, CheckCircle2, XCircle, Bookmark, BookmarkCheck, Play, Mic, Lock, Crown, Sparkles
 } from 'lucide-react';
 import { getVocabData } from '../data/mockContent';
 import voaLessons from '../data/voa_lessons.json';
 import AnnotatableImage from './AnnotatableImage';
 import AnnotationToolbar, { AnnotationState } from './AnnotationToolbar';
 import FirebaseMaterialsViewer from './FirebaseMaterialsViewer';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import DocumentGallery from './DocumentGallery';
 import { saveModuleBookmark, loadModuleBookmark, ModuleBookmark } from '../services/userPersistence';
 import SaveToWordbookButton from './wordbook/SaveToWordbookButton';
@@ -25,7 +26,26 @@ interface NavNode {
   data?: any;
 }
 
-export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 'CN' | 'TH', onAskAI?: (word: string) => void }) {
+const FREE_LOCKED_VOCAB_LEVELS = new Set([
+  'CEFR Level C1',
+  'CEFR Level C2',
+  'HSK Level 6',
+  'HSK Level 7-9',
+]);
+
+interface LessonsAreaProps {
+  activeLang: 'EN' | 'CN' | 'TH';
+  onAskAI?: (word: string) => void;
+  hasFullPageAccess?: boolean;
+  onOpenSubscription?: (tab?: 'tiers' | 'lifetime') => void;
+}
+
+export default function LessonsArea({
+  activeLang,
+  onAskAI,
+  hasFullPageAccess = true,
+  onOpenSubscription,
+}: LessonsAreaProps) {
   const getInitialStack = (lang: 'EN' | 'CN' | 'TH'): NavNode[] => {
     if (lang === 'EN') return [{ id: 'EN_OPTIONS', title: 'English' }];
     if (lang === 'CN') return [{ id: 'CN', title: '中文' }];
@@ -169,27 +189,128 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
 
   // --- Views ---
 
-  const renderEnglishOptions = () => (
-    <div className="animate-in fade-in duration-300">
-      <div className="text-center py-6">
-        <h2 className="text-3xl font-bold mb-3">เลือกหลักสูตรที่ต้องการ</h2>
-        <p className="text-gray-500 mb-10">เลือกมาตรฐาน หรือระดับทักษะภาษาอังกฤษที่คุณสนใจ</p>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
-          <button id="tutorial-ielts-card" onClick={() => push({ id: 'EN', title: 'English IELTS' })} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:border-indigo-200 hover:shadow-md transition-all group text-left">
-            <div className="w-14 h-14 bg-indigo-50 text-indigo-500 rounded-xl flex items-center justify-center mb-6 group-hover:scale-110 transition-transform text-2xl">🇬🇧</div>
-            <h3 className="text-2xl font-bold mb-2">English (IELTS)</h3>
-            <p className="text-gray-500 text-sm">บทเรียนคำศัพท์ IELTS 1000 คำ (บทละ 50 คำ)</p>
-          </button>
+  const isCurrentNodeLockedForFree = (): boolean => {
+    if (hasFullPageAccess) return false;
+    if (current.id === 'LOCKED_CONTENT') return true;
+    // Any IELTS route (stack contains 'EN' node) is locked for Free Plan in Vocab Library
+    if (stack.some((n) => n.id === 'EN')) return true;
+    // Any locked CEFR C1/C2 or HSK 6 / 7-9 route is locked for Free Plan in Vocab Library
+    const levelInStack = stack.find((n) => typeof n.data?.level === 'string' && FREE_LOCKED_VOCAB_LEVELS.has(n.data.level));
+    if (levelInStack) return true;
+    if (typeof current.title === 'string' && FREE_LOCKED_VOCAB_LEVELS.has(current.title)) return true;
+    return false;
+  };
 
-          <button id="tutorial-cefr-card" onClick={() => push({ id: 'EN_CEFR', title: 'English CEFR' })} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:border-purple-200 hover:shadow-md transition-all group text-left">
-            <div className="w-14 h-14 bg-purple-50 text-purple-500 rounded-xl flex items-center justify-center mb-6 group-hover:scale-110 transition-transform text-2xl">🌍</div>
-            <h3 className="text-2xl font-bold mb-2">English (CEFR)</h3>
-            <p className="text-gray-500 text-sm">อิงตามมาตรฐานยุโรป (A1 - C2)</p>
-          </button>
+  const renderLockedContent = (titleOverride?: string, subtitleOverride?: string) => {
+    const title = titleOverride || current.data?.lockedTitle || current.title || 'คลังคำศัพท์ระดับสูง';
+    const subtitle =
+      subtitleOverride ||
+      current.data?.lockedSubtitle ||
+      'คลังคำศัพท์ระดับสูง (English IELTS, CEFR C1–C2, HSK 6 และ HSK 7–9) เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือแพ็กปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)';
+
+    return (
+      <div className="animate-in fade-in duration-300 flex flex-col items-center justify-center p-8 sm:p-10 bg-white/90 rounded-3xl border border-slate-200 text-center shadow-sm max-w-2xl mx-auto my-4">
+        <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-3xl flex items-center justify-center mb-4 shadow-inner">
+          <Lock size={30} />
+        </div>
+        <h2 className="text-2xl font-black text-slate-800 mb-2">
+          {title} เปิดให้เฉพาะสมาชิก
+        </h2>
+        <p className="text-sm text-slate-600 max-w-md mb-6 leading-relaxed">
+          {subtitle}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {onOpenSubscription && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenSubscription('tiers')}
+                className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-md hover:shadow-lg transition-all flex items-center gap-2 hover:scale-[1.02] cursor-pointer text-sm"
+              >
+                <Crown size={17} /> ดูแพ็กเกจรายเดือน / รายปี
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSubscription('lifetime')}
+                className="px-5 py-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded-2xl shadow-xs transition-all flex items-center gap-2 cursor-pointer text-sm"
+              >
+                <Sparkles size={16} /> ดูแพ็กเกจตลอดชีพ
+              </button>
+            </>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={pop}
+          className="mt-5 text-xs font-semibold text-slate-500 hover:text-indigo-600 transition-colors cursor-pointer"
+        >
+          ← ย้อนกลับไปเลือกระดับอื่น (CEFR A1–B2 และ HSK 1–5 ใช้งานฟรี)
+        </button>
+      </div>
+    );
+  };
+
+  const renderEnglishOptions = () => {
+    const isIeltsLocked = !hasFullPageAccess;
+    return (
+      <div className="animate-in fade-in duration-300">
+        <div className="text-center py-6">
+          <h2 className="text-3xl font-bold mb-3">เลือกหลักสูตรที่ต้องการ</h2>
+          <p className="text-gray-500 mb-10">เลือกมาตรฐาน หรือระดับทักษะภาษาอังกฤษที่คุณสนใจ</p>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
+            <button
+              id="tutorial-ielts-card"
+              onClick={() => {
+                if (isIeltsLocked) {
+                  push({
+                    id: 'LOCKED_CONTENT',
+                    title: 'English (IELTS)',
+                    data: {
+                      lockedTitle: 'คลังคำศัพท์ English (IELTS) 1,000 คำ',
+                      lockedSubtitle:
+                        'คลังคำศัพท์ IELTS ครบทั้ง 20 บท (1,000 คำ พร้อมเสียงอ่านและฝึกพูดตาม) เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)',
+                    },
+                  });
+                  return;
+                }
+                push({ id: 'EN', title: 'English IELTS' });
+              }}
+              className={`bg-white p-8 rounded-2xl shadow-sm border transition-all group text-left relative ${
+                isIeltsLocked
+                  ? 'border-amber-200/90 hover:border-amber-400 hover:shadow-md'
+                  : 'border-gray-100 hover:border-indigo-200 hover:shadow-md'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3 mb-6">
+                <div className="w-14 h-14 bg-indigo-50 text-indigo-500 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform text-2xl">🇬🇧</div>
+                {isIeltsLocked && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700">
+                    <Lock size={14} className="shrink-0" />
+                    <span>สำหรับสมาชิก · เริ่มต้น 69฿</span>
+                  </span>
+                )}
+              </div>
+              <h3 className="text-2xl font-bold mb-2">English (IELTS)</h3>
+              <p className="text-gray-500 text-sm">บทเรียนคำศัพท์ IELTS 1000 คำ (บทละ 50 คำ)</p>
+            </button>
+
+            <button id="tutorial-cefr-card" onClick={() => push({ id: 'EN_CEFR', title: 'English CEFR' })} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:border-purple-200 hover:shadow-md transition-all group text-left">
+              <div className="flex items-start justify-between gap-3 mb-6">
+                <div className="w-14 h-14 bg-purple-50 text-purple-500 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform text-2xl">🌍</div>
+                {!hasFullPageAccess && (
+                  <span className="text-xs font-semibold text-emerald-700">
+                    ฟรี A1–B2 · สมาชิก C1–C2
+                  </span>
+                )}
+              </div>
+              <h3 className="text-2xl font-bold mb-2">English (CEFR)</h3>
+              <p className="text-gray-500 text-sm">อิงตามมาตรฐานยุโรป (A1 - C2)</p>
+            </button>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderCourseLevels = () => {
     let levels: string[] = [];
@@ -221,26 +342,50 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
             </span>
          </div>
          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            {levels.map((l) => (
-              <button 
-                key={l} 
-                id={l.includes('Beginner') || l.includes('Basic') ? 'tutorial-lesson-beginner' : (l === 'HSK Level 7-9' ? 'tutorial-hsk79-card' : (l.includes('1') ? (langKey === 'CN' ? 'tutorial-hsk1-card' : 'tutorial-lesson-1') : undefined))}
-                onClick={() => {
-                  if (langKey === 'EN_GRAMMAR') {
-                    push({ id: 'grammar_topics', title: l, data: { level: l } });
-                  } else if (langKey === 'EN') {
-                    push({ id: 'vocab_list', title: l, data: { level: l, lesson: 1 } });
-                  } else if (langKey === 'EN_VOA') {
-                    push({ id: 'voa_article_list', title: l, data: { level: l } });
-                  } else {
-                    push({ id: 'course_lessons', title: l, data: { level: l } });
-                  }
-                }} 
-                className="bg-white px-6 py-8 rounded-xl border border-gray-100 shadow-sm hover:border-indigo-400 hover:ring-2 hover:ring-indigo-100 hover:shadow-md transition-all font-semibold text-lg text-center text-gray-800"
-              >
-                {l}
-              </button>
-            ))}
+            {levels.map((l) => {
+              const isLockedLevel = !hasFullPageAccess && FREE_LOCKED_VOCAB_LEVELS.has(l);
+              return (
+                <button 
+                  key={l} 
+                  id={l.includes('Beginner') || l.includes('Basic') ? 'tutorial-lesson-beginner' : (l === 'HSK Level 7-9' ? 'tutorial-hsk79-card' : (l.includes('1') ? (langKey === 'CN' ? 'tutorial-hsk1-card' : 'tutorial-lesson-1') : undefined))}
+                  onClick={() => {
+                    if (isLockedLevel) {
+                      push({
+                        id: 'LOCKED_CONTENT',
+                        title: l,
+                        data: {
+                          lockedTitle: `คลังคำศัพท์ ${l}`,
+                          lockedSubtitle: `คลังคำศัพท์ระดับสูง (${l}) เปิดให้ใช้งานสำหรับสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้นเพียง 69 บาท / 30 วัน) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท)`,
+                        },
+                      });
+                      return;
+                    }
+                    if (langKey === 'EN_GRAMMAR') {
+                      push({ id: 'grammar_topics', title: l, data: { level: l } });
+                    } else if (langKey === 'EN') {
+                      push({ id: 'vocab_list', title: l, data: { level: l, lesson: 1 } });
+                    } else if (langKey === 'EN_VOA') {
+                      push({ id: 'voa_article_list', title: l, data: { level: l } });
+                    } else {
+                      push({ id: 'course_lessons', title: l, data: { level: l } });
+                    }
+                  }} 
+                  className={`px-6 py-8 rounded-xl border shadow-sm transition-all font-semibold text-lg text-center relative flex flex-col items-center justify-center gap-2 ${
+                    isLockedLevel
+                      ? 'bg-slate-50/90 border-amber-200/90 text-slate-600 hover:border-amber-400 hover:shadow-md'
+                      : 'bg-white border-gray-100 text-gray-800 hover:border-indigo-400 hover:ring-2 hover:ring-indigo-100 hover:shadow-md'
+                  }`}
+                >
+                  <span>{l}</span>
+                  {isLockedLevel && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700">
+                      <Lock size={12} className="shrink-0" />
+                      <span>สำหรับสมาชิก</span>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
          </div>
       </div>
     );
@@ -668,15 +813,18 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
             <p className="text-sm text-gray-500">เอกสารการสอนฉบับสมบูรณ์ พร้อมตัวอย่างประโยคและข้อควรระวัง</p>
           </div>
 
-          <button
-            id="tutorial-lesson-fullscreen"
-            onClick={() => setIsFullscreen(!isFullscreen)}
-            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-xl shadow-md transition-all hover:scale-105"
-            title="ดูแบบเต็มจอ"
-          >
-            <BookOpen size={18} />
-            <span>{isFullscreen ? 'ออกจากเต็มจอ ❎' : 'ดูแบบเต็มจอ 🖥️'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isFullscreen && <FullscreenSnipButton variant="light" />}
+            <button
+              id="tutorial-lesson-fullscreen"
+              onClick={() => setIsFullscreen(!isFullscreen)}
+              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-xl shadow-md transition-all hover:scale-105"
+              title="ดูแบบเต็มจอ"
+            >
+              <BookOpen size={18} />
+              <span>{isFullscreen ? 'ออกจากเต็มจอ ❎' : 'ดูแบบเต็มจอ 🖥️'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 shadow-inner flex flex-col gap-6">
@@ -765,18 +913,24 @@ export default function LessonsArea({ activeLang, onAskAI }: { activeLang: 'EN' 
 
       {/* View Router */}
       <div className="pb-10">
-        {current.id === 'EN_OPTIONS' && renderEnglishOptions()}
-        {(current.id === 'EN' || current.id === 'EN_CEFR' || current.id === 'EN_VOA' || current.id === 'CN' || current.id === 'TH') && renderCourseLevels()}
-        {current.id === 'EN_SPEAKING_CONV' && <FirebaseMaterialsViewer prefix="en_speaking_conv/" title="Speaking & Conversation" />}
-        {current.id === 'EN_WRITING' && <FirebaseMaterialsViewer prefix="en_writing/" title="English Writing" />}
-        {current.id === 'EN_IELTS_EXAMS' && <FirebaseMaterialsViewer prefix="ielts_exams/" title="IELTS Mock Exams" />}
-        {current.id === 'EN_SPEAKING_AUDIO' && <FirebaseMaterialsViewer prefix="en_speaking_ielts_audio/" title="IELTS Speaking Audio" />}
-        {current.id === 'course_lessons' && renderCourseLessons()}
-        {current.id === 'vocab_list' && renderVocabList()}
-        {current.id === 'voa_article_list' && renderVOAArticleList()}
-        {current.id === 'voa_article_detail' && renderVOAArticleDetail()}
-        {current.id === 'grammar_topics' && renderGrammarTopics()}
-        {current.id === 'grammar_detail' && renderGrammarDetail()}
+        {isCurrentNodeLockedForFree() ? (
+          renderLockedContent()
+        ) : (
+          <>
+            {current.id === 'EN_OPTIONS' && renderEnglishOptions()}
+            {(current.id === 'EN' || current.id === 'EN_CEFR' || current.id === 'EN_VOA' || current.id === 'CN' || current.id === 'TH') && renderCourseLevels()}
+            {current.id === 'EN_SPEAKING_CONV' && <FirebaseMaterialsViewer prefix="en_speaking_conv/" title="Speaking & Conversation" />}
+            {current.id === 'EN_WRITING' && <FirebaseMaterialsViewer prefix="en_writing/" title="English Writing" />}
+            {current.id === 'EN_IELTS_EXAMS' && <FirebaseMaterialsViewer prefix="ielts_exams/" title="IELTS Mock Exams" />}
+            {current.id === 'EN_SPEAKING_AUDIO' && <FirebaseMaterialsViewer prefix="en_speaking_ielts_audio/" title="IELTS Speaking Audio" />}
+            {current.id === 'course_lessons' && renderCourseLessons()}
+            {current.id === 'vocab_list' && renderVocabList()}
+            {current.id === 'voa_article_list' && renderVOAArticleList()}
+            {current.id === 'voa_article_detail' && renderVOAArticleDetail()}
+            {current.id === 'grammar_topics' && renderGrammarTopics()}
+            {current.id === 'grammar_detail' && renderGrammarDetail()}
+          </>
+        )}
       </div>
     </div>
   );

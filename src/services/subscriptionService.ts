@@ -12,6 +12,12 @@ import {
 } from '../types/subscription';
 import { getFirebaseAuthHeaders } from './authHeaders';
 import { getDeviceIdentityHeaders } from './deviceIdentity';
+import {
+  applyServerByokUsageSnapshot,
+  syncActiveByokRefreshDaysFromSubscription,
+  type ByokCycleInfo,
+  type ByokDailyUsage,
+} from './byokService';
 
 function getTodayString(): string {
   const d = new Date();
@@ -198,6 +204,10 @@ export function applyServerSubscriptionSnapshot(state: UserSubscriptionState): U
     // Ignore storage quota errors
   }
 
+  if (user?.uid) {
+    syncActiveByokRefreshDaysFromSubscription(normalized, user.uid);
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('subscription_updated', { detail: { ...normalized } }));
   }
@@ -268,7 +278,15 @@ export async function loadUserSubscription(forceRefresh = false): Promise<UserSu
           });
         }
         if (data?.subscription) {
-          return applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+          const applied = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+          if (data?.byokUsage) {
+            applyServerByokUsageSnapshot(
+              data.byokUsage as Partial<ByokDailyUsage>,
+              user.uid,
+              data.byokCycle as Partial<ByokCycleInfo> | undefined
+            );
+          }
+          return applied;
         }
       }
     } catch (apiErr) {
@@ -343,6 +361,7 @@ export async function deductCredit(
     | 'vocab_exam'
     | 'video_subtitle'
     | 'karaoke_translate'
+    | 'cinema_translate'
 ): Promise<{ success: boolean; newState: UserSubscriptionState; deducted: boolean }> {
   const state = await loadUserSubscription();
   const total = getTotalCredits(state);
@@ -366,6 +385,7 @@ export async function deductCredit(
   } else if (typeOrAmount === 'karaoke_translate') {
     amount = 2;
   } else if (
+    typeOrAmount === 'cinema_translate' ||
     typeOrAmount === 'vocab_exam' ||
     typeOrAmount === 'voice_call_30s' ||
     typeOrAmount === 'call_start_or_minute'
@@ -428,7 +448,15 @@ export async function upgradeTier(
 
   const data = await res.json();
   if (data?.subscription) {
-    return applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    const applied = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    if (data?.byokUsage && auth.currentUser?.uid) {
+      applyServerByokUsageSnapshot(
+        data.byokUsage as Partial<ByokDailyUsage>,
+        auth.currentUser.uid,
+        data.byokCycle as Partial<ByokCycleInfo> | undefined
+      );
+    }
+    return applied;
   }
   return loadUserSubscription(true);
 }
@@ -458,7 +486,15 @@ export async function setOwnerLifetimeFlags(flags: {
 
   const data = await res.json();
   if (data?.subscription) {
-    return applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    const applied = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    if (data?.byokUsage && auth.currentUser?.uid) {
+      applyServerByokUsageSnapshot(
+        data.byokUsage as Partial<ByokDailyUsage>,
+        auth.currentUser.uid,
+        data.byokCycle as Partial<ByokCycleInfo> | undefined
+      );
+    }
+    return applied;
   }
   return loadUserSubscription(true);
 }
@@ -488,7 +524,15 @@ export async function setOwnerTestCredits(
 
   const data = await res.json();
   if (data?.subscription) {
-    return applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    const applied = applyServerSubscriptionSnapshot(data.subscription as UserSubscriptionState);
+    if (data?.byokUsage && auth.currentUser?.uid) {
+      applyServerByokUsageSnapshot(
+        data.byokUsage as Partial<ByokDailyUsage>,
+        auth.currentUser.uid,
+        data.byokCycle as Partial<ByokCycleInfo> | undefined
+      );
+    }
+    return applied;
   }
   return loadUserSubscription(true);
 }

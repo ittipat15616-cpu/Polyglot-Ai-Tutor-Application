@@ -8,6 +8,7 @@ import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import { applyServerSubscriptionSnapshot, loadUserSubscription, getTotalCredits } from '../services/subscriptionService';
 import {
   applyServerByokUsageSnapshot,
@@ -57,6 +58,24 @@ import {
 } from '../services/callHistoryService';
 import type { CallHistoryStudySheet } from '../types/callHistory';
 import { emitTutorialContext } from '../utils/tutorialContext';
+import {
+  TUTOR_PERSONA_MAP,
+  getEffectiveTutorName,
+  type TutorCustomProfile,
+} from '../data/tutorPersonas';
+import {
+  loadLocalTutorProfile,
+  loadTutorProfile,
+  saveTutorProfile,
+} from '../services/tutorProfileService';
+import { TutorCustomizerModal } from './call/TutorCustomizerModal';
+import {
+  acquireLiveSessionLock,
+  releaseLiveSessionLock,
+  forceStopActiveLiveSession,
+  subscribeLiveSessionLock,
+  type ActiveLiveSessionInfo,
+} from '../utils/liveSessionLock';
 
 function buildRoleplayStudySheet(
   mission: RoleplayMission,
@@ -195,6 +214,7 @@ export default function VideoCallArea({
   clearAskWord,
   askPdfUrl,
   clearAskPdfUrl,
+  hasFullPageAccess = false,
   onOpenSubscription
 }: {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -202,7 +222,8 @@ export default function VideoCallArea({
   clearAskWord?: () => void;
   askPdfUrl?: string | null;
   clearAskPdfUrl?: () => void;
-  onOpenSubscription?: (initialTab?: 'tiers' | 'topup') => void;
+  hasFullPageAccess?: boolean;
+  onOpenSubscription?: (initialTab?: 'tiers' | 'topup' | 'lifetime') => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const screenVideoRef = useRef<HTMLVideoElement>(null);
@@ -351,6 +372,24 @@ export default function VideoCallArea({
   // === REAL-LIFE ROLEPLAY MISSIONS, AI DUO STUDIO & AI CLASSROOM STATE ===
   const roleplayLang: 'EN' | 'CN' = activeLang === 'CN' ? 'CN' : 'EN';
   const [callMode, setCallMode] = useState<'free_talk' | 'roleplay' | 'duo' | 'classroom'>('free_talk');
+  const [showTutorCustomizer, setShowTutorCustomizer] = useState(false);
+  const [tutorProfile, setTutorProfile] = useState<TutorCustomProfile>(() =>
+    loadLocalTutorProfile(activeLang, hasFullPageAccess)
+  );
+  const tutorProfileRef = useRef<TutorCustomProfile>(tutorProfile);
+  useEffect(() => {
+    tutorProfileRef.current = tutorProfile;
+  }, [tutorProfile]);
+  useEffect(() => {
+    let cancelled = false;
+    setTutorProfile(loadLocalTutorProfile(activeLang, hasFullPageAccess));
+    void loadTutorProfile(activeLang, hasFullPageAccess).then((loaded) => {
+      if (!cancelled) setTutorProfile(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLang, hasFullPageAccess]);
   const [isDuoLiveActive, setIsDuoLiveActive] = useState(false);
   const [isClassroomLiveActive, setIsClassroomLiveActive] = useState(false);
   const [activeDualDeviceConfig, setActiveDualDeviceConfig] = useState<DualDevicePersonaConfig | null>(null);
@@ -481,9 +520,48 @@ export default function VideoCallArea({
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const startCallWithCreditCheck = async (): Promise<boolean> => {
+  const [liveLockConflict, setLiveLockConflict] = useState<ActiveLiveSessionInfo | null>(null);
+  const handleEndCallRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    return subscribeLiveSessionLock((session) => {
+      if (session && session.owner !== 'video_call') {
+        setLiveLockConflict(session);
+      } else {
+        setLiveLockConflict(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isCalling) {
+      releaseLiveSessionLock('video_call');
+    }
+  }, [isCalling]);
+
+  useEffect(() => {
+    return () => {
+      releaseLiveSessionLock('video_call');
+    };
+  }, []);
+
+  const startCallWithCreditCheck = async (forceSwitch = false): Promise<boolean> => {
     setCallError(null);
     authRetryAttemptedRef.current = false;
+
+    if (forceSwitch) {
+      forceStopActiveLiveSession();
+    }
+
+    const lock = acquireLiveSessionLock('video_call', () => {
+      handleEndCallRef.current();
+    });
+    if (!lock.ok) {
+      setCallError(
+        `ไม่สามารถเริ่มวิดีโอคอลได้ เพราะกำลังใช้งาน "${lock.active.labelTh}" อยู่ กรุณาวางสายที่ค้างอยู่ก่อนครับ`
+      );
+      return false;
+    }
 
     // Unlock / pre-warm AudioContext synchronously inside the user's click gesture (critical for iOS Safari & Chrome autoplay policy)
     try {
@@ -506,6 +584,7 @@ export default function VideoCallArea({
 
     const user = auth.currentUser;
     if (!user) {
+      releaseLiveSessionLock('video_call');
       openLoginModal();
       return false;
     }
@@ -519,6 +598,7 @@ export default function VideoCallArea({
     const isUnlimited = byokActive && rates.isCallUnlimited;
     const minRequired = isUnlimited ? 0 : 1;
     if (getTotalCredits(sub) < minRequired) {
+      releaseLiveSessionLock('video_call');
       setShowInsufficientModal(true);
       return false;
     }
@@ -632,6 +712,7 @@ export default function VideoCallArea({
     setRoleplayObjectiveToast(null);
 
     setIsCalling(false);
+    releaseLiveSessionLock('video_call');
     setIsCcEnabled(false);
     setAvatarState('idle');
     clearAskWord?.();
@@ -809,6 +890,7 @@ export default function VideoCallArea({
       }
     }
   };
+  handleEndCallRef.current = handleEndCall;
 
   const handleRequestAiRoleplayReport = async (paidWithCredits = false) => {
     if (!reportSnapshot) return;
@@ -886,6 +968,8 @@ export default function VideoCallArea({
         } else if (!paidWithCredits && data?.byokInvalidKey) {
           setReportFallbackModal({ isOpen: true, reason: 'no_byok_credit_confirm' });
           setReportAiError('คีย์ BYOK ไม่ถูกต้องหรือหมดอายุ สามารถใช้ 1 เครดิตทำต่อแทนได้ครับ');
+        } else if (!paidWithCredits && (resp.status === 503 || resp.status === 504 || data?.serviceUnavailable || data?.timedOut)) {
+          setReportFallbackModal({ isOpen: true, reason: 'byok_google_503' });
         } else if (!paidWithCredits && (data?.byokQuotaExhausted || resp.status === 429)) {
           setReportFallbackModal({ isOpen: true, reason: 'byok_google_429' });
         } else {
@@ -1508,6 +1592,10 @@ export default function VideoCallArea({
                     }
                   : undefined,
                 dualDevicePersona: activeDualDeviceConfigRef.current || undefined,
+                tutorConfig:
+                  !rpConfig && !activeDualDeviceConfigRef.current
+                    ? tutorProfileRef.current
+                    : undefined,
               })
             );
             if (includeAskWord && askWord && !deferredAskWord) {
@@ -2013,6 +2101,44 @@ export default function VideoCallArea({
               <span>ห้องเรียนอาจารย์ AI (1–3 คน)</span>
             </button>
           </div>
+
+          {callMode === 'free_talk' && (
+            <button
+              type="button"
+              onClick={() => setShowTutorCustomizer(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 hover:border-sky-400 text-xs font-semibold text-slate-800 shadow-2xs transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Settings2 className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                ปรับแต่งติวเตอร์:{' '}
+                <strong className="text-slate-900">
+                  {getEffectiveTutorName(tutorProfile, activeLang)}
+                </strong>
+                {' · '}
+                {TUTOR_PERSONA_MAP[tutorProfile.personaId]?.nameTh || 'อบอุ่น'}
+                {tutorProfile.streetSlangMode ? ' · ภาษาดิบ' : ''}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Proactive Global Live Lock Notice (Visible across Free Talk, Roleplay, Duo & Classroom) */}
+      {liveLockConflict && !isCalling && !isDuoLiveActive && !isClassroomLiveActive && (
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+          <span>
+            กำลังเปิดสาย <strong>{liveLockConflict.labelTh}</strong> อยู่ — กรุณาวางสายก่อนจึงจะเริ่มคอลในหน้านี้ได้ครับ
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              forceStopActiveLiveSession();
+              setCallError(null);
+            }}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            วางสาย {liveLockConflict.labelTh}
+          </button>
         </div>
       )}
 
@@ -2162,47 +2288,51 @@ export default function VideoCallArea({
                   </div>
                 )}
               </div>
-            ) : activeLang === 'EN' ? (
-              /* Elegant placeholder for Mr.Pe (EN) */
-              <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-4">
-                <div
-                  className={`w-20 h-20 rounded-full flex items-center justify-center shadow-lg pulse-ring ${
-                    isLiveConnected ? 'ring-2 ring-indigo-300' : ''
-                  }`}
-                  style={{ background: 'linear-gradient(135deg,#4f46e5,#06b6d4)' }}
-                >
-                  <span className="text-3xl">👨‍🏫</span>
-                </div>
-                <p className="text-sm font-semibold text-indigo-600 text-center">
-                  Mr.Pe (AI English Tutor)
-                </p>
-                {isLiveConnected && (
-                  <div className="flex gap-1 items-end h-4">
-                    {[0,1,2,3,4].map(i => <div key={i} className="wave-bar" style={{ animationDelay: `${i*0.12}s` }} />)}
-                  </div>
-                )}
-              </div>
             ) : (
-              /* Elegant placeholder for CN / TH */
-              <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-4">
+              /* Personalized Free Talk Tutor Card */
+              <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 p-3 sm:p-4 text-center">
                 <div
-                  className={`w-20 h-20 rounded-full flex items-center justify-center shadow-lg pulse-ring ${
+                  className={`w-16 h-16 md:w-20 md:h-20 rounded-full flex items-center justify-center shadow-lg pulse-ring ${
                     isLiveConnected ? 'ring-2 ring-indigo-300' : ''
                   }`}
-                  style={{ background: 'linear-gradient(135deg,#7c3aed,#5b21b6)' }}
+                  style={{
+                    background:
+                      activeLang === 'EN'
+                        ? 'linear-gradient(135deg,#4f46e5,#06b6d4)'
+                        : 'linear-gradient(135deg,#7c3aed,#5b21b6)',
+                  }}
                 >
-                  {activeLang === 'CN' ? (
-                    <span className="text-3xl">🇨🇳</span>
-                  ) : (
-                    <span className="text-3xl">🇹🇭</span>
-                  )}
+                  <span className="text-2xl md:text-3xl">
+                    {activeLang === 'EN' ? '👨‍🏫' : activeLang === 'CN' ? '🇨🇳' : '🇹🇭'}
+                  </span>
                 </div>
-                <p className="text-sm font-semibold text-indigo-600 text-center">
-                  {activeLang === 'CN' ? 'AI ครูภาษาจีน' : 'AI ครูภาษาไทย'}
-                </p>
+                <div className="space-y-0.5 max-w-full px-1">
+                  <p className="text-xs md:text-sm font-bold text-indigo-700 truncate">
+                    {getEffectiveTutorName(tutorProfile, activeLang)}
+                  </p>
+                  <p className="text-[11px] text-slate-600 truncate">
+                    {TUTOR_PERSONA_MAP[tutorProfile.personaId]?.nameTh || 'ติวเตอร์ใจดี อบอุ่น'}
+                  </p>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    เสียง {tutorProfile.voiceDisplayName || tutorProfile.voiceName}
+                    {tutorProfile.streetSlangMode ? ' · สแลงข้างถนน' : ''}
+                  </p>
+                </div>
+                {!isCalling && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTutorCustomizer(true)}
+                    className="mt-0.5 px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white border border-indigo-200 text-[11px] font-semibold text-indigo-700 inline-flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
+                  >
+                    <Settings2 size={12} />
+                    <span>เปลี่ยนเสียง/นิสัย</span>
+                  </button>
+                )}
                 {isLiveConnected && (
                   <div className="flex gap-1 items-end h-4">
-                    {[0,1,2,3,4].map(i => <div key={i} className="wave-bar" style={{ animationDelay: `${i*0.12}s` }} />)}
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="wave-bar" style={{ animationDelay: `${i * 0.12}s` }} />
+                    ))}
                   </div>
                 )}
               </div>
@@ -2211,11 +2341,7 @@ export default function VideoCallArea({
             <div className="absolute bottom-2 right-2 badge badge-indigo text-[9px]">
               {activeRoleplayConfig
                 ? activeRoleplayConfig.mission.aiRoleName
-                : activeLang === 'EN'
-                ? 'Mr.Pe'
-                : activeLang === 'CN'
-                ? 'ครูจีน AI'
-                : 'ครูไทย AI'}
+                : getEffectiveTutorName(tutorProfile, activeLang)}
             </div>
           </div>
           
@@ -2249,13 +2375,22 @@ export default function VideoCallArea({
         {/* ── Call Error / Connection Status Banner ── */}
         {callError && (
           <div className="shrink-0 flex items-start justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium shadow-xs">
-            <div className="flex-1 leading-relaxed">
+            <div className="flex-1 leading-relaxed flex flex-wrap items-center gap-2">
               <span>{callError}</span>
+              {liveLockConflict && (
+                <button
+                  type="button"
+                  onClick={() => void startCallWithCreditCheck(true)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  วางสายเดิมแล้วเริ่มคอลนี้
+                </button>
+              )}
               {(callError.includes('BYOK') || callError.includes('API Key')) && (
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('open-byok-modal'))}
-                  className="ml-2 underline font-bold text-rose-900 hover:text-rose-700 cursor-pointer"
+                  className="ml-1 underline font-bold text-rose-900 hover:text-rose-700 cursor-pointer"
                 >
                   ตั้งค่า BYOK
                 </button>
@@ -3003,6 +3138,9 @@ export default function VideoCallArea({
                 </div>
               )}
 
+              {/* Snip-to-Translate Button */}
+              <FullscreenSnipButton variant="dark" />
+
               {/* Close Fullscreen Button */}
               <button
                 onClick={() => setIsPdfFullscreen(false)}
@@ -3191,10 +3329,27 @@ export default function VideoCallArea({
           feature="roleplay_report"
           reason={reportFallbackModal.reason}
           creditCost={1}
-          isBusy={isReportCreditBusy}
+          isBusy={isReportCreditBusy || isReportAiUpgrading}
           onUseCredits={() => void handleRequestAiRoleplayReport(true)}
+          onRetryByok={() => {
+            setReportFallbackModal(null);
+            void handleRequestAiRoleplayReport(false);
+          }}
         />
       )}
+      {/* AI Tutor Customizer Modal (Free Talk: 10 Personas + 2,000+ Voices + Street Slang) */}
+      <TutorCustomizerModal
+        isOpen={showTutorCustomizer}
+        onClose={() => setShowTutorCustomizer(false)}
+        lang={activeLang}
+        currentProfile={tutorProfile}
+        hasFullPageAccess={hasFullPageAccess}
+        onSaveProfile={async (next) => {
+          const saved = await saveTutorProfile(activeLang, next, hasFullPageAccess);
+          setTutorProfile(saved);
+        }}
+        onOpenSubscription={onOpenSubscription}
+      />
     </div>
   );
 }

@@ -5,7 +5,6 @@ import {
   getLocalReviewLogs,
   syncWordbookWithFirestore,
 } from './wordbookService';
-import { syncMistakesWithFirestore } from './mistakeService';
 import { loadAllShadowingLogs, ShadowingDailyLog } from './shadowingService';
 import { syncReadingProgressWithFirestore } from './readingService';
 import { loadKaraokeHistory } from './karaokeService';
@@ -37,7 +36,6 @@ export type StudyStyleId = 'balanced' | 'vocab_exam' | 'listen_speak';
 
 export type MissionId =
   | 'srs_review'
-  | 'mistake_drill'
   | 'vocab_flashcard'
   | 'vocab_writing'
   | 'reading_lab'
@@ -82,8 +80,6 @@ export interface TodayActivitySnapshot {
   srsTotalWords: number;
   srsDueToday: number;
   srsReviewedToday: number;
-  mistakesActive: number;
-  mistakesPracticedToday: number;
   flashcardSessionsToday: number;
   readingSessionsToday: number;
   shadowingCountToday: number;
@@ -608,7 +604,6 @@ export async function loadTodayActivitySnapshot(
   const [
     allWordbook,
     reviewLogs,
-    allMistakes,
     goodnotesStates,
     readingProgressMap,
     shadowingLogs,
@@ -620,7 +615,6 @@ export async function loadTodayActivitySnapshot(
   ] = await Promise.all([
     syncWordbookWithFirestore().catch(() => []),
     loadWordbookReviewLogsForLang(lang).catch(() => []),
-    syncMistakesWithFirestore().catch(() => []),
     loadAllGoodnotesStates(lang).catch(() => []),
     syncReadingProgressWithFirestore().catch((): Record<string, ReadingProgressEntry> => ({})),
     loadAllShadowingLogs(lang).catch((): ShadowingDailyLog[] => []),
@@ -653,19 +647,6 @@ export async function loadTodayActivitySnapshot(
   }
   for (const w of langWordbook) {
     if (w.lastReviewedAt) markTs(w.lastReviewedAt);
-  }
-
-  // Smart Mistake Notebook
-  const langMistakes = allMistakes.filter((m) => m.lang === lang);
-  const mistakesActive = langMistakes.filter((m) => m.status !== 'mastered').length;
-  let mistakesPracticedToday = 0;
-  for (const mk of langMistakes) {
-    if (mk.lastPracticedAt) {
-      markTs(mk.lastPracticedAt);
-      if (getLocalDateKey(mk.lastPracticedAt) === todayKey) {
-        mistakesPracticedToday += 1;
-      }
-    }
   }
 
   // Flashcards / GoodNotes
@@ -773,8 +754,6 @@ export async function loadTodayActivitySnapshot(
     srsTotalWords,
     srsDueToday,
     srsReviewedToday,
-    mistakesActive,
-    mistakesPracticedToday,
     flashcardSessionsToday,
     readingSessionsToday,
     shadowingCountToday,
@@ -798,15 +777,6 @@ function resolveAutoStatus(
         return {
           autoCompleted: true,
           autoReasonTh: `ทำสำเร็จอัตโนมัติจากการเรียนวันนี้ (ทบทวน SRS แล้ว ${activity.srsReviewedToday} คำ)`,
-        };
-      }
-      return { autoCompleted: false };
-
-    case 'mistake_drill':
-      if (activity.mistakesPracticedToday > 0) {
-        return {
-          autoCompleted: true,
-          autoReasonTh: `ทำสำเร็จอัตโนมัติจากการเรียนวันนี้ (ซ้อมแก้จุดผิดแล้ว ${activity.mistakesPracticedToday} ข้อ)`,
         };
       }
       return { autoCompleted: false };
@@ -920,11 +890,6 @@ export function generateDailyMissions(
     pushUnique('vocab_flashcard');
   }
 
-  // Slot 2: If active mistakes exist, prioritize fixing them early
-  if (activity.mistakesActive > 0) {
-    pushUnique('mistake_drill');
-  }
-
   // Goal & style driven core slots
   if (plan.styleId === 'listen_speak' || plan.goalId === 'en_conversation' || plan.goalId === 'cn_conversation') {
     pushUnique('shadowing_speak');
@@ -1033,15 +998,6 @@ function buildMissionCopy(
         targetTab: 'study_hub',
         ctaLabelTh: 'เปิดสมุด SRS',
         priorityWeight: activity.srsDueToday > 0 ? 100 : 80,
-      };
-
-    case 'mistake_drill':
-      return {
-        titleTh: `เคลียร์จุดอ่อนในสมุดคำผิด (${activity.mistakesActive} ข้อค้างอยู่)`,
-        subtitleTh: 'ซ้อมแก้ข้อที่เคยตอบผิดซ้ำๆ จนขึ้นสถานะจำได้แม่นยำ',
-        targetTab: 'study_hub',
-        ctaLabelTh: 'แก้จุดผิดเลย',
-        priorityWeight: 95,
       };
 
     case 'vocab_flashcard': {
@@ -1177,17 +1133,6 @@ export function getCoachRecommendation(
       allDoneToday: false,
       headlineTh: `มีคำศัพท์ SRS รอทบทวน ${activity.srsDueToday} คำ เคลียร์ก่อนดีที่สุด`,
       detailTh: 'การทบทวนคำศัพท์ที่ถึงกำหนดวันนี้ช่วยล็อกความจำระยะยาวได้ดีที่สุดก่อนรับคำศัพท์ใหม่',
-      ctaLabelTh: top.ctaLabelTh,
-      targetTab: top.targetTab,
-      missionId: top.id,
-    };
-  }
-
-  if (top.id === 'mistake_drill' && activity.mistakesActive > 0) {
-    return {
-      allDoneToday: false,
-      headlineTh: `มีจุดอ่อนในสมุดคำผิด ${activity.mistakesActive} ข้อ แนะนำให้แก้ก่อน`,
-      detailTh: 'การอุดจุดที่เคยตอบผิดซ้ำจะช่วยดันคะแนนและลดข้อผิดพลาดได้เร็วที่สุด',
       ctaLabelTh: top.ctaLabelTh,
       targetTab: top.targetTab,
       missionId: top.id,

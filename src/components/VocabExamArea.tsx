@@ -1,5 +1,5 @@
 import { saveVocabTestResult, loadVocabTestResultsHistory, VocabTestResultRecord } from "../services/userPersistence";
-import { logMistakesBatch } from "../services/mistakeService";
+import { isWordSavedInWordbook, normalizeWordbookLang, saveWordToWordbook } from "../services/wordbookService";
 import { deductCredit, loadUserSubscription, getTotalCredits } from "../services/subscriptionService";
 import {
   consumeByokFreeQuota,
@@ -11,7 +11,7 @@ import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { getFirebaseAuthHeaders, isUserSignedIn, openLoginModal } from '../services/authHeaders';
 import React, { useState, useEffect, useRef } from 'react';
-import { History, X, Award, FileSignature, Play, Settings, ArrowRight, CheckCircle, XCircle, RotateCcw, Volume2, VolumeX, Sliders, Languages, Key, Lock, LogIn, Info } from 'lucide-react';
+import { History, X, Award, FileSignature, Play, Settings, ArrowRight, CheckCircle, XCircle, RotateCcw, Volume2, VolumeX, Sliders, Languages, Key, Lock, LogIn, Info, BookMarked, Check } from 'lucide-react';
 import { allCNVocab, allENVocab, VocabWord } from '../data/vocabData';
 import AnnotationToolbar, { AnnotationState } from './AnnotationToolbar';
 import AnnotatableArea from './AnnotatableArea';
@@ -53,10 +53,56 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
   });
   const [clearTrigger, setClearTrigger] = useState(0);
   const [isAIGrading, setIsAIGrading] = useState(false);
+  const [savedSrsIds, setSavedSrsIds] = useState<Record<string, boolean>>({});
+  const [isSavingAllSrs, setIsSavingAllSrs] = useState(false);
 
   const lang = activeLang === 'CN' ? 'CN' : 'EN';
+  const wordbookLang = normalizeWordbookLang(lang);
   const fullVocab = lang === 'CN' ? allCNVocab : allENVocab;
   const levels = ['ALL', ...Array.from(new Set(fullVocab.map(v => v.level)))];
+
+  const isWordInSrs = (word: VocabWord) =>
+    Boolean(savedSrsIds[word.id]) || isWordSavedInWordbook(wordbookLang, word.word);
+
+  const handleSaveSingleWordToSrs = async (word: VocabWord) => {
+    try {
+      await saveWordToWordbook({
+        lang: wordbookLang,
+        word: word.word,
+        reading: lang === 'CN' ? word.pinyin : word.phonetic,
+        meaningTh: word.translations.join(', '),
+        source: 'vocab_exam',
+        sourceLabel: `สอบศัพท์ (${levelFilter === 'ALL' ? lang : levelFilter})`,
+      });
+      setSavedSrsIds((prev) => ({ ...prev, [word.id]: true }));
+    } catch (err) {
+      console.error('Failed to save missed word to SRS:', err);
+    }
+  };
+
+  const handleSaveAllMissedToSrs = async (missedList: VocabWord[]) => {
+    if (missedList.length === 0 || isSavingAllSrs) return;
+    setIsSavingAllSrs(true);
+    try {
+      const nextSaved: Record<string, boolean> = {};
+      for (const w of missedList) {
+        await saveWordToWordbook({
+          lang: wordbookLang,
+          word: w.word,
+          reading: lang === 'CN' ? w.pinyin : w.phonetic,
+          meaningTh: w.translations.join(', '),
+          source: 'vocab_exam',
+          sourceLabel: `สอบศัพท์ (${levelFilter === 'ALL' ? lang : levelFilter})`,
+        });
+        nextSaved[w.id] = true;
+      }
+      setSavedSrsIds((prev) => ({ ...prev, ...nextSaved }));
+    } catch (err) {
+      console.error('Failed to save all missed words to SRS:', err);
+    } finally {
+      setIsSavingAllSrs(false);
+    }
+  };
 
   const filteredWords = levelFilter === 'ALL' ? fullVocab : fullVocab.filter(v => v.level === levelFilter);
 
@@ -421,6 +467,11 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
             setFallbackModal({ open: true, reason: 'byok_google_429' });
             return;
           }
+          if (shouldTryByok && (response.status === 503 || response.status === 504 || errBody.serviceUnavailable)) {
+            abortedForFallback = true;
+            setFallbackModal({ open: true, reason: 'byok_google_503' });
+            return;
+          }
           throw new Error(errBody.error || "HTTP " + response.status);
         }
         const aiResults = await response.json();
@@ -431,7 +482,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
           setByokQuota(nextQuota);
           setGradingNotice({
             type: 'byok',
-            text: `ตรวจคำแปลด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK) • สิทธิ์สอบศัพท์วันนี้เหลือ ${nextQuota.remaining}/${nextQuota.limit} ครั้ง`,
+            text: `ตรวจคำแปลด้วย AI สำเร็จ (สิทธิ์ฟรี BYOK) • สิทธิ์สอบศัพท์${nextQuota.currentCycleNounThai}เหลือ ${nextQuota.remaining}/${nextQuota.limit} ครั้ง`,
           });
         } else {
           void loadUserSubscription(true);
@@ -522,42 +573,6 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
           items,
           createdAt: Date.now()
         });
-
-        // Auto-capture wrong answers into Smart Mistake Notebook (0 Baht)
-        const missedVocab = examWords
-          .map((w) => {
-            const ans = evaluatedAnswers[w.id];
-            const wordOk = Boolean(ans?.isWordCorrect);
-            const transOk = Boolean(ans?.isTranslationCorrect);
-            if (wordOk && transOk) return null;
-
-            const reading = lang === 'CN' ? w.pinyin : w.phonetic;
-            const mainTrans = w.translations[0] || '';
-            const askSpelling = !wordOk && transOk;
-
-            return {
-              lang: lang === 'CN' ? ('CN' as const) : ('EN' as const),
-              source: 'vocab_exam' as const,
-              sourceLabel: `สอบศัพท์ (${levelFilter === 'ALL' ? lang : levelFilter})`,
-              prompt: askSpelling
-                ? `คำที่มีความหมายว่า "${mainTrans}" เขียนเป็นภาษา${lang === 'CN' ? 'จีน' : 'อังกฤษ'}ว่าอย่างไร?`
-                : `คำศัพท์ "${w.word}"${reading ? ` (${reading})` : ''} แปลว่าอะไร?`,
-              reading,
-              userWrongAnswer: askSpelling
-                ? ans?.userWord || '(ไม่ได้ตอบ)'
-                : ans?.userTranslation || ans?.userWord || '(ไม่ได้ตอบ)',
-              correctAnswer: askSpelling ? w.word : mainTrans,
-              acceptedAnswers: askSpelling ? [w.word] : w.translations,
-              explanationTh: `คำศัพท์: ${w.word}${reading ? ` (${reading})` : ''} — ความหมาย: ${w.translations.join(', ')}`,
-              vocabWord: w.word,
-              vocabMeaningTh: mainTrans,
-            };
-          })
-          .filter((x): x is NonNullable<typeof x> => x !== null);
-
-        if (missedVocab.length > 0) {
-          logMistakesBatch(missedVocab).catch(() => {});
-        }
       }
     }
   };
@@ -740,7 +755,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
                     }`}>
                       <span className="flex items-center gap-1.5 font-semibold">
                         <Key size={13} />
-                        {byokQuota.canUseFree ? 'สิทธิ์ฟรี BYOK วันนี้' : 'ครบสิทธิ์ฟรี BYOK วันนี้'}
+                        {byokQuota.canUseFree ? `สิทธิ์ฟรี BYOK ${byokQuota.currentCycleNounThai}` : `ครบสิทธิ์ฟรี BYOK ${byokQuota.currentCycleNounThai}`}
                       </span>
                       <span className="font-bold px-2 py-0.5 rounded-md bg-white/80">
                         {byokQuota.canUseFree
@@ -822,7 +837,7 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
                         : 'bg-amber-50 border-amber-200 text-amber-700'
                     }`}>
                       <Key size={11} />
-                      BYOK เหลือ {byokQuota.remaining}/{byokQuota.limit} วันนี้
+                      BYOK เหลือ {byokQuota.remaining}/{byokQuota.limit} {byokQuota.currentCycleNounThai}
                     </span>
                   )}
                 </div>
@@ -980,39 +995,103 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
                         }`}>
                           <Key size={13} />
                           <span>
-                            สิทธิ์ฟรี BYOK สอบศัพท์วันนี้: เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง
-                            {!byokQuota.canUseFree && ' (ครบสิทธิ์รายวันแล้ว — รอบถัดไปใช้ 1 เครดิต)'}
+                            สิทธิ์ฟรี BYOK สอบศัพท์{byokQuota.currentCycleNounThai}: เหลือ {byokQuota.remaining}/{byokQuota.limit} ครั้ง ({byokQuota.cadenceLabelThai})
+                            {!byokQuota.canUseFree && ' — ครบโควตารอบนี้แล้ว (ใช้ต่อได้ด้วย 1 เครดิต/ครั้ง)'}
                           </span>
                         </div>
                       )}
                     </div>
                   )}
 
-                  <button 
-                    onClick={() => {
-                      setGradingNotice(null);
-                      setExamState('SETUP');
-                    }}
-                    className="mt-6 mx-auto flex items-center gap-2 text-indigo-600 font-semibold hover:text-indigo-800"
-                  >
-                    <RotateCcw size={18} /> สอบใหม่อีกครั้ง
-                  </button>
+                  {(() => {
+                    const missedWords = examWords.filter(
+                      (w) => !answers[w.id]?.isWordCorrect || !answers[w.id]?.isTranslationCorrect
+                    );
+                    const unsavedMissed = missedWords.filter((w) => !isWordInSrs(w));
+                    return (
+                      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                        {missedWords.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={unsavedMissed.length === 0 || isSavingAllSrs}
+                            onClick={() => handleSaveAllMissedToSrs(unsavedMissed)}
+                            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                              unsavedMissed.length === 0
+                                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700 cursor-default'
+                                : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                            }`}
+                          >
+                            {unsavedMissed.length === 0 ? (
+                              <>
+                                <Check size={16} />
+                                <span>ส่งคำที่ตอบผิดเข้าสมุดศัพท์ SRS ครบแล้ว ({missedWords.length} คำ)</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookMarked size={16} />
+                                <span>
+                                  {isSavingAllSrs
+                                    ? 'กำลังบันทึกเข้าสมุดศัพท์ SRS...'
+                                    : `ส่งคำที่ตอบผิดเข้าสมุดศัพท์ SRS (${unsavedMissed.length} คำ)`}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => {
+                            setGradingNotice(null);
+                            setSavedSrsIds({});
+                            setExamState('SETUP');
+                          }}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 transition-colors cursor-pointer"
+                        >
+                          <RotateCcw size={16} /> สอบใหม่อีกครั้ง
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2">
                   {examWords.map((word, i) => {
                     const userAns = answers[word.id];
+                    const isMissed = !userAns?.isWordCorrect || !userAns?.isTranslationCorrect;
+                    const alreadyInSrs = isWordInSrs(word);
                     return (
                       <div key={word.id} className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex flex-col md:flex-row gap-4 justify-between items-center">
-                        <div className="flex items-center gap-4 min-w-[200px]">
-                           <span className="text-gray-400 font-bold w-6 text-right">{i+1}.</span>
-                           <div>
+                        <div className="flex items-start gap-4 min-w-[200px] w-full md:w-auto">
+                           <span className="text-gray-400 font-bold w-6 text-right pt-0.5">{i+1}.</span>
+                           <div className="flex-1">
                              <div className="text-xl font-bold text-gray-800">{word.word}</div>
                              <div className="text-sm text-gray-500">{lang === 'CN' ? word.pinyin : word.phonetic}</div>
+                             {isMissed && (
+                               <button
+                                 type="button"
+                                 disabled={alreadyInSrs}
+                                 onClick={() => handleSaveSingleWordToSrs(word)}
+                                 className={`mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                                   alreadyInSrs
+                                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                                     : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer'
+                                 }`}
+                               >
+                                 {alreadyInSrs ? (
+                                   <>
+                                     <Check size={12} /> อยู่ในสมุด SRS แล้ว
+                                   </>
+                                 ) : (
+                                   <>
+                                     <BookMarked size={12} /> + สมุดศัพท์ SRS
+                                   </>
+                                 )}
+                               </button>
+                             )}
                            </div>
                         </div>
                         
-                        <div className="flex-1 grid grid-cols-2 gap-4">
+                        <div className="flex-1 grid grid-cols-2 gap-4 w-full">
                            {/* Word checking */}
                            <div className={`p-3 rounded-lg border ${userAns?.isWordCorrect ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
                               <div className="text-xs text-gray-500 mb-1">คำตอบ (ศัพท์)</div>
@@ -1153,6 +1232,16 @@ export default function VocabExamArea({ activeLang }: VocabExamAreaProps) {
             finishExam(true);
           }
         }}
+        onRetryByok={
+          fallbackModal.reason === 'byok_google_503'
+            ? () => {
+                setFallbackModal((prev) => ({ ...prev, open: false }));
+                if (examState === 'TESTING') {
+                  finishExam(false);
+                }
+              }
+            : undefined
+        }
       />
     </div>
   );

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, LogIn } from 'lucide-react';
 import { googleSignIn } from '../firebase';
 import { showAlert } from './AppDialogProvider';
+import { openLegalModal } from './LegalCenterModal';
 
 export interface UserProfile {
   uid?: string;
@@ -95,8 +96,24 @@ export default function LoginArea({ onLogin, onClose }: LoginAreaProps) {
             <span className="text-base">{isSigningInWithGoogle ? 'กำลังเชื่อมต่อ...' : 'ลงชื่อเข้าใช้ด้วย Google'}</span>
           </button>
           
-          <div className="mt-8 text-center text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-            การเข้าสู่ระบบแสดงว่าคุณยอมรับเงื่อนไขการให้บริการและนโยบายความเป็นส่วนตัวของเรา
+          <div className="mt-8 text-center text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+            การเข้าสู่ระบบแสดงว่าคุณยอมรับ{' '}
+            <button
+              type="button"
+              onClick={() => openLegalModal('terms')}
+              className="text-indigo-600 hover:underline font-semibold"
+            >
+              ข้อกำหนดการใช้งาน
+            </button>{' '}
+            และ{' '}
+            <button
+              type="button"
+              onClick={() => openLegalModal('privacy')}
+              className="text-indigo-600 hover:underline font-semibold"
+            >
+              นโยบายความเป็นส่วนตัว (PDPA)
+            </button>{' '}
+            ของเรา
           </div>
         </div>
       </div>

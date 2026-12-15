@@ -40,6 +40,19 @@ export interface ServerSubscriptionState {
   updatedAt?: number;
 }
 
+export type ByokRefreshIntervalDays = 1 | 2 | 3 | 5;
+
+export interface ServerByokCycleInfo {
+  refreshIntervalDays: ByokRefreshIntervalDays;
+  periodKey: string;
+  cycleStartDayIndex: number;
+  nextResetDayIndex: number;
+  daysUntilReset: number;
+  nextResetAtMs: number;
+  nextResetLabelThai: string;
+  cadenceLabelThai: string;
+}
+
 export interface ServerByokLivePolicy {
   callIntervalSec: number; // 0 = unlimited; 120 (FREE), 180 (STARTER), 300 (BASIC)
   isUnlimited: boolean;
@@ -377,6 +390,175 @@ export function getServerByokLiveRates(
     uploadMode: "per_upload",
     uploadEveryN: 1,
   };
+}
+
+const THAI_SHORT_MONTHS = [
+  "ม.ค.",
+  "ก.พ.",
+  "มี.ค.",
+  "เม.ย.",
+  "พ.ค.",
+  "มิ.ย.",
+  "ก.ค.",
+  "ส.ค.",
+  "ก.ย.",
+  "ต.ค.",
+  "พ.ย.",
+  "ธ.ค.",
+];
+
+/**
+ * Authoritative BYOK Quota Refresh Cadence by tier & lifetime entitlements:
+ * - TESTING (30d trial), PLUS (199 THB), lifetimeByokUnlimited (1,590 / 2,590 THB), ULTRA/PRO/PREMIUM, Regular Admin -> 1 day (daily)
+ * - BASIC (129 THB) -> 2 days
+ * - STARTER (69 THB) -> 3 days
+ * - FREE (including lifetimeAllPages-only 1,390 THB without paid tier or BYOK lifetime) -> 5 days
+ */
+export function getServerByokRefreshIntervalDays(
+  tier: ServerSubscriptionTier,
+  isRegularAdmin = false,
+  lifetimeByokUnlimited = false
+): ByokRefreshIntervalDays {
+  if (
+    isRegularAdmin ||
+    lifetimeByokUnlimited ||
+    tier === "TESTING" ||
+    tier === "PLUS" ||
+    tier === "ULTRA" ||
+    tier === "PRO" ||
+    tier === "PREMIUM"
+  ) {
+    return 1;
+  }
+  if (tier === "BASIC") {
+    return 2;
+  }
+  if (tier === "STARTER") {
+    return 3;
+  }
+  return 5;
+}
+
+/**
+ * Authoritative server check for full page/feature access (unlocked by ANY paid tier >= 69 THB,
+ * 30-day TESTING trial, lifetimeAllPages, or Regular Admin; Super Admin honors simulated state).
+ */
+export function hasServerFullPageAccess(
+  state: Pick<ServerSubscriptionState, "tier" | "lifetimeAllPages">,
+  authUser?: VerifiedAuthUser | null
+): boolean {
+  const superAdmin = isServerSuperAdmin(authUser);
+  const regularAdmin = isServerAdmin(authUser) && !superAdmin;
+  if (regularAdmin) return true;
+  return state.tier !== "FREE" || Boolean(state.lifetimeAllPages);
+}
+
+/**
+ * Fixed calendar-cycle calculator anchored on Pacific Time (America/Los_Angeles midnight = ~15:00 ICT).
+ * Everyone in the same cadence bucket resets simultaneously every N calendar days.
+ */
+export function getServerByokCycleInfo(
+  intervalDays: ByokRefreshIntervalDays,
+  nowMs: number = Date.now()
+): ServerByokCycleInfo {
+  let y = 1970;
+  let m = 1;
+  let d = 1;
+  try {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const parts = formatter.format(new Date(nowMs)).split("-");
+    y = Number(parts[0]) || 1970;
+    m = Number(parts[1]) || 1;
+    d = Number(parts[2]) || 1;
+  } catch {
+    const ptDate = new Date(nowMs - 8 * 60 * 60 * 1000);
+    y = ptDate.getUTCFullYear();
+    m = ptDate.getUTCMonth() + 1;
+    d = ptDate.getUTCDate();
+  }
+
+  const dayIndex = Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+  const cycleIndex = Math.floor(dayIndex / intervalDays);
+  const cycleStartDayIndex = cycleIndex * intervalDays;
+  const nextResetDayIndex = (cycleIndex + 1) * intervalDays;
+  const daysUntilReset = Math.max(1, nextResetDayIndex - dayIndex);
+
+  const nextResetUtc = new Date(nextResetDayIndex * 86_400_000);
+  const ny = nextResetUtc.getUTCFullYear();
+  const nm = nextResetUtc.getUTCMonth(); // 0-indexed
+  const nd = nextResetUtc.getUTCDate();
+  // 00:00 PST = 08:00 UTC = 15:00 ICT (same calendar day in Thailand)
+  const nextResetAtMs = Date.UTC(ny, nm, nd, 8, 0, 0);
+  const nextResetLabelThai =
+    intervalDays === 1
+      ? "วันนี้/พรุ่งนี้ 15:00 น."
+      : `${nd} ${THAI_SHORT_MONTHS[nm]} 15:00 น.`;
+  const cadenceLabelThai = intervalDays === 1 ? "ทุกวัน" : `ทุก ${intervalDays} วัน`;
+
+  return {
+    refreshIntervalDays: intervalDays,
+    periodKey: `d${intervalDays}_${cycleIndex}`,
+    cycleStartDayIndex,
+    nextResetDayIndex,
+    daysUntilReset,
+    nextResetAtMs,
+    nextResetLabelThai,
+    cadenceLabelThai,
+  };
+}
+
+export function buildResetByokUsageDocument(
+  intervalDays: ByokRefreshIntervalDays,
+  nowMs: number = Date.now()
+) {
+  const cycle = getServerByokCycleInfo(intervalDays, nowMs);
+  return {
+    periodKey: cycle.periodKey,
+    refreshIntervalDays: intervalDays,
+    vocab_exam: 0,
+    mock_test: 0,
+    karaoke_translate: 0,
+    karaoke_explain: 0,
+    cinema_translate: 0,
+    cinema_summary: 0,
+    video_subtitle: 0,
+    reading_analyze: 0,
+    roleplay_custom: 0,
+    roleplay_report: 0,
+    shadowing_analyze: 0,
+    translate_ai: 0,
+    community_plot_twist: 0,
+    community_room_ai: 0,
+    resetAt: nowMs,
+    updatedAt: nowMs,
+  };
+}
+
+/**
+ * Fast, side-effect-free loader for the user's current effective subscription state on the server.
+ */
+export async function loadEffectiveServerSubscription(
+  db: Firestore | null,
+  authUser: VerifiedAuthUser
+): Promise<ServerSubscriptionState> {
+  if (!db) {
+    return computeEffectiveState(createDefaultFreeState(), authUser.email, authUser.emailVerified).state;
+  }
+  try {
+    const subRef = db.doc(`users/${authUser.uid}/subscription/current`);
+    const snap = await subRef.get();
+    const raw = snap.exists ? (snap.data() as Partial<ServerSubscriptionState>) : createDefaultFreeState();
+    const effective = computeEffectiveState(raw, authUser.email, authUser.emailVerified);
+    return effective.state;
+  } catch (err) {
+    console.error("[BillingService] loadEffectiveServerSubscription error:", err);
+    return computeEffectiveState(createDefaultFreeState(), authUser.email, authUser.emailVerified).state;
+  }
 }
 
 export function getTierPricesForUser(user?: VerifiedAuthUser | null): Record<"STARTER" | "BASIC" | "PLUS", number> {
@@ -1110,8 +1292,9 @@ export interface VerifySlipServerResult {
 
 const SLIP_VISION_FALLBACK_CHAIN = [
   "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-2.5-flash",
+  "gemini-3.8-flash",
 ] as const;
 
 /**
@@ -1119,7 +1302,7 @@ const SLIP_VISION_FALLBACK_CHAIN = [
  * - Never trusts client expectedAmount (computes authoritative price from Server Catalog).
  * - Fail-closed if Firestore Admin DB is unavailable.
  * - Checks 3 independent anti-replay keys (QR hash, server-computed SHA-256 image bytes hash, AI-extracted printed Bank Ref).
- * - Uses resilient Gemini Vision fallback chain (gemini-4-hydrogen -> gemini-3.1-flash-lite -> gemini-2.5-flash).
+ * - Uses resilient Gemini Vision fallback chain (gemini-4-hydrogen -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3.8-flash).
  * - Stores ONLY safe audit metadata in verified_slips (no full base64 slip image stored in Firestore).
  */
 export async function verifyAndApplySlipPayment(
@@ -1245,7 +1428,7 @@ export async function verifyAndApplySlipPayment(
     };
   }
 
-  // 4. AI Vision Verification with resilient model fallback chain (gemini-4-hydrogen -> gemini-3.1-flash-lite -> gemini-2.5-flash)
+  // 4. AI Vision Verification with resilient model fallback chain (gemini-4-hydrogen -> gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3.8-flash)
   const now = new Date();
   const threeHoursAgo = new Date(now.getTime() - 3 * 60 * 60 * 1000);
   const currentDateTimeTh = now.toLocaleString("th-TH", {
@@ -1353,6 +1536,12 @@ Respond ONLY with a valid JSON object:
       // Compute updated subscription state atomically
       const rawSub = subSnap.exists ? (subSnap.data() as Partial<ServerSubscriptionState>) : createDefaultFreeState();
       const { state } = computeEffectiveState(rawSub, authUser.email, authUser.emailVerified);
+      const regularAdmin = isServerAdmin(authUser) && !isServerSuperAdmin(authUser);
+      const prevRefreshDays = getServerByokRefreshIntervalDays(
+        state.tier,
+        regularAdmin,
+        Boolean(state.lifetimeByokUnlimited)
+      );
 
       if (purchase.itemType === "tier" && purchase.tierId) {
         const isAnnual = purchase.billingCycle === "annual";
@@ -1390,6 +1579,15 @@ Respond ONLY with a valid JSON object:
         state.purchasedCredits = normalizeNonNegInt(state.purchasedCredits) + purchase.creditsGranted;
       }
 
+      const nextRefreshDays = getServerByokRefreshIntervalDays(
+        state.tier,
+        regularAdmin,
+        Boolean(state.lifetimeByokUnlimited)
+      );
+      const shouldResetByokOnUpgrade =
+        (purchase.itemType === "tier" && nextRefreshDays <= prevRefreshDays) ||
+        (purchase.itemType === "lifetime" && Boolean(purchase.grantsByokUnlimited));
+
       // Safe audit metadata ONLY (never store raw base64 bank slip photos in Firestore!)
       const slipAuditRecord = {
         transRef: slipDocId,
@@ -1423,7 +1621,11 @@ Respond ONLY with a valid JSON object:
       }
 
       tx.set(subRef, { ...state, updatedAt: verifiedAt }, { merge: true });
-      return { duplicate: false as const, subscription: state };
+      if (shouldResetByokOnUpgrade) {
+        const byokUsageRef = db.doc(`users/${authUser.uid}/settings/byok_daily_usage`);
+        tx.set(byokUsageRef, buildResetByokUsageDocument(nextRefreshDays, verifiedAt));
+      }
+      return { duplicate: false as const, subscription: state, byokReset: shouldResetByokOnUpgrade };
     });
 
     if (txOutcome.duplicate) {
@@ -1487,6 +1689,11 @@ export async function applyOwnerSimulation(
     const snap = await subRef.get();
     const raw = snap.exists ? (snap.data() as Partial<ServerSubscriptionState>) : createDefaultFreeState();
     const { state } = computeEffectiveState(raw, authUser.email, authUser.emailVerified);
+    const prevRefreshDays = getServerByokRefreshIntervalDays(
+      state.tier,
+      false,
+      Boolean(state.lifetimeByokUnlimited)
+    );
 
     if (body.action === "upgrade_tier") {
       const allowedTiers: ServerSubscriptionTier[] = [
@@ -1557,6 +1764,20 @@ export async function applyOwnerSimulation(
     }
 
     await subRef.set({ ...state, updatedAt: now }, { merge: true });
+
+    const nextRefreshDays = getServerByokRefreshIntervalDays(
+      state.tier,
+      false,
+      Boolean(state.lifetimeByokUnlimited)
+    );
+    if (
+      (body.action === "upgrade_tier" || body.action === "set_lifetime") &&
+      nextRefreshDays < prevRefreshDays
+    ) {
+      const byokUsageRef = db.doc(`users/${authUser.uid}/settings/byok_daily_usage`);
+      await byokUsageRef.set(buildResetByokUsageDocument(nextRefreshDays, now));
+    }
+
     return { ok: true, status: 200, subscription: state };
   } catch (err: any) {
     console.error("[BillingService] applyOwnerSimulation Firestore error:", err?.message || err);

@@ -1,10 +1,57 @@
 import { emitAppTtsStart, emitAppTtsEnd } from '../services/appSpeechBus';
 import { getFirebaseAuthHeaders, isUserSignedIn } from '../services/authHeaders';
+import { reportClientError, trackFunnelEvent } from '../services/telemetryService';
 
 let currentAudio: HTMLAudioElement | null = null;
 let currentSpeechEventId = '';
 let activeTtsRequestId = 0;
 const clientAudioCache = new Map<string, string>();
+
+// Client-Side TTS Circuit Breaker:
+// If server Edge TTS fails 2 times in a row, immediately route to zero-cost Browser Web Speech API
+// for 3 minutes before probing server TTS again (prevents multi-second stalls on every click).
+const TTS_FETCH_TIMEOUT_MS = 6000;
+const TTS_CIRCUIT_COOLDOWN_MS = 3 * 60 * 1000;
+let ttsConsecutiveFailures = 0;
+let ttsCircuitOpenUntil = 0;
+
+function isServerTtsCircuitOpen(): boolean {
+  return Date.now() < ttsCircuitOpenUntil;
+}
+
+function markServerTtsSuccess(): void {
+  ttsConsecutiveFailures = 0;
+  ttsCircuitOpenUntil = 0;
+}
+
+function markServerTtsFailure(reason: string): void {
+  ttsConsecutiveFailures += 1;
+  if (ttsConsecutiveFailures >= 2 && Date.now() >= ttsCircuitOpenUntil) {
+    ttsCircuitOpenUntil = Date.now() + TTS_CIRCUIT_COOLDOWN_MS;
+    trackFunnelEvent('tts_fallback', undefined, { deduplicateSession: false });
+    reportClientError({
+      source: 'tts',
+      severity: 'warn',
+      message: `Switched to browser Web Speech fallback for 3m: ${reason}`,
+      route: '/api/synthesize',
+    });
+  }
+}
+
+async function fetchServerSynthesize(payload: Record<string, unknown>): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), TTS_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch('/api/synthesize', {
+      method: 'POST',
+      headers: await getFirebaseAuthHeaders(),
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
 
 /**
  * Dedicated Thai Male AI Voice player (Microsoft Niwat Neural)
@@ -26,20 +73,16 @@ export const playThaiTTS = async (text: string, onEnd?: () => void): Promise<HTM
     return playAudioData(audioData, requestId, onEnd, cleanText);
   }
 
-  if (!isUserSignedIn()) {
+  if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
     playLocalFallbackTTS(cleanText, 'TH', onEnd);
     return null;
   }
 
   try {
-    const response = await fetch('/api/synthesize', {
-      method: 'POST',
-      headers: await getFirebaseAuthHeaders(),
-      body: JSON.stringify({
-        text: cleanText,
-        lang: 'TH',
-        voice: 'th-TH-NiwatNeural',
-      }),
+    const response = await fetchServerSynthesize({
+      text: cleanText,
+      lang: 'TH',
+      voice: 'th-TH-NiwatNeural',
     });
 
     if (requestId !== activeTtsRequestId) {
@@ -56,12 +99,14 @@ export const playThaiTTS = async (text: string, onEnd?: () => void): Promise<HTM
     }
 
     if (data.audio) {
+      markServerTtsSuccess();
       clientAudioCache.set(cleanText, data.audio);
       return playAudioData(data.audio, requestId, onEnd, cleanText);
     } else {
       throw new Error('No audio returned from server');
     }
-  } catch (err) {
+  } catch (err: any) {
+    markServerTtsFailure(err?.message || 'ThaiTTS failed');
     console.warn('[ThaiTTS] Server synthesis failed, checking local voice fallback:', err);
     if (requestId === activeTtsRequestId) {
       playLocalFallbackTTS(cleanText, 'TH', onEnd);
@@ -142,19 +187,15 @@ export const playTTS = async (
     return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
   }
 
-  if (!isUserSignedIn()) {
+  if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
     playLocalFallbackTTS(cleanText, lang, onEnd);
     return null;
   }
 
   try {
-    const response = await fetch('/api/synthesize', {
-      method: 'POST',
-      headers: await getFirebaseAuthHeaders(),
-      body: JSON.stringify({
-        text: cleanText,
-        lang,
-      }),
+    const response = await fetchServerSynthesize({
+      text: cleanText,
+      lang,
     });
 
     if (requestId !== activeTtsRequestId) {
@@ -171,12 +212,14 @@ export const playTTS = async (
     }
 
     if (data.audio) {
+      markServerTtsSuccess();
       clientAudioCache.set(cacheKey, data.audio);
       return playAudioData(data.audio, requestId, onEnd, cleanText);
     } else {
       throw new Error('No audio data received');
     }
-  } catch (err) {
+  } catch (err: any) {
+    markServerTtsFailure(err?.message || `TTS(${lang}) failed`);
     console.warn('[TTS] API failed, using local fallback:', err);
     if (requestId === activeTtsRequestId) {
       playLocalFallbackTTS(cleanText, lang, onEnd);
@@ -210,20 +253,16 @@ export const playTranslatorTTS = async (
     return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
   }
 
-  if (!isUserSignedIn()) {
+  if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
     playLocalFallbackTTS(cleanText, lang, onEnd, slow ? 0.75 : 1.0);
     return null;
   }
 
   try {
-    const response = await fetch('/api/synthesize', {
-      method: 'POST',
-      headers: await getFirebaseAuthHeaders(),
-      body: JSON.stringify({
-        text: cleanText,
-        lang,
-        rate,
-      }),
+    const response = await fetchServerSynthesize({
+      text: cleanText,
+      lang,
+      rate,
     });
 
     if (requestId !== activeTtsRequestId) {
@@ -240,11 +279,13 @@ export const playTranslatorTTS = async (
     }
 
     if (data.audio) {
+      markServerTtsSuccess();
       clientAudioCache.set(cacheKey, data.audio);
       return playAudioData(data.audio, requestId, onEnd, cleanText);
     }
     throw new Error('No audio data received');
-  } catch (err) {
+  } catch (err: any) {
+    markServerTtsFailure(err?.message || `TranslatorTTS(${lang}) failed`);
     console.warn('[TranslatorTTS] API failed, using local fallback:', err);
     if (requestId === activeTtsRequestId) {
       playLocalFallbackTTS(cleanText, lang, onEnd, slow ? 0.75 : 1.0);
@@ -297,16 +338,28 @@ export const playLocalFallbackTTS = (text: string, lang: string, onEnd?: () => v
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang =
-        lang === 'CN'
-          ? 'zh-CN'
-          : lang === 'TH'
-          ? 'th-TH'
-          : lang === 'JP'
-          ? 'ja-JP'
-          : lang === 'KR'
-          ? 'ko-KR'
-          : 'en-US';
+      const normalized = String(lang || 'EN').toUpperCase();
+      const langLocaleMap: Record<string, string> = {
+        CN: 'zh-CN',
+        ZH: 'zh-CN',
+        TH: 'th-TH',
+        JP: 'ja-JP',
+        JA: 'ja-JP',
+        KR: 'ko-KR',
+        KO: 'ko-KR',
+        FR: 'fr-FR',
+        ES: 'es-ES',
+        DE: 'de-DE',
+        IT: 'it-IT',
+        PT: 'pt-BR',
+        RU: 'ru-RU',
+        VI: 'vi-VN',
+        ID: 'id-ID',
+        AR: 'ar-SA',
+        HI: 'hi-IN',
+        EN: 'en-US',
+      };
+      utterance.lang = langLocaleMap[normalized] || 'en-US';
       if (customRate) {
         utterance.rate = customRate;
       }

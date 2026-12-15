@@ -3,6 +3,14 @@ import type { VerifiedAuthUser } from "./authMiddleware";
 import {
   deductServerCreditsAtomic,
   refundServerCreditsAtomic,
+  getServerByokRefreshIntervalDays,
+  getServerByokCycleInfo,
+  hasServerFullPageAccess,
+  loadEffectiveServerSubscription,
+  isServerAdmin,
+  isServerSuperAdmin,
+  type ByokRefreshIntervalDays,
+  type ServerByokCycleInfo,
   type ServerSubscriptionState,
 } from "./billingService";
 
@@ -11,96 +19,117 @@ export type ServerByokFeature =
   | "mock_test"
   | "karaoke_translate"
   | "karaoke_explain"
+  | "cinema_translate"
+  | "cinema_summary"
   | "video_subtitle"
   | "reading_analyze"
   | "roleplay_custom"
   | "roleplay_report"
   | "shadowing_analyze"
-  | "translate_ai";
+  | "translate_ai"
+  | "community_plot_twist"
+  | "community_room_ai";
 
 export const SERVER_BYOK_DAILY_LIMITS: Record<ServerByokFeature, number> = {
   vocab_exam: 10,
   mock_test: 3,
-  karaoke_translate: 10,
-  karaoke_explain: 100,
+  karaoke_translate: 5,
+  karaoke_explain: 50,
+  cinema_translate: 5,
+  cinema_summary: 10,
   video_subtitle: 1,
   reading_analyze: 3,
-  roleplay_custom: 30,
-  roleplay_report: 100,
-  shadowing_analyze: 100,
-  translate_ai: 150,
+  roleplay_custom: 15,
+  roleplay_report: 10,
+  shadowing_analyze: 50,
+  translate_ai: 80,
+  community_plot_twist: 5,
+  community_room_ai: 3,
 };
 
 export interface ServerByokDailyUsage {
   periodKey: string;
+  refreshIntervalDays: ByokRefreshIntervalDays;
   vocab_exam: number;
   mock_test: number;
   karaoke_translate: number;
   karaoke_explain: number;
+  cinema_translate: number;
+  cinema_summary: number;
   video_subtitle: number;
   reading_analyze: number;
   roleplay_custom: number;
   roleplay_report: number;
   shadowing_analyze: number;
   translate_ai: number;
+  community_plot_twist: number;
+  community_room_ai: number;
+  resetAt?: number;
   updatedAt: number;
 }
 
-export function getServerPacificPeriodKey(nowMs: number = Date.now()): string {
-  try {
-    const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Los_Angeles",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    return formatter.format(new Date(nowMs));
-  } catch {
-    const ptDate = new Date(nowMs - 8 * 60 * 60 * 1000);
-    return ptDate.toISOString().slice(0, 10);
-  }
+export function getServerPacificPeriodKey(
+  intervalDays: ByokRefreshIntervalDays = 1,
+  nowMs: number = Date.now()
+): string {
+  return getServerByokCycleInfo(intervalDays, nowMs).periodKey;
 }
 
-function createEmptyServerByokUsage(periodKey: string): ServerByokDailyUsage {
+function createEmptyServerByokUsage(
+  periodKey: string,
+  refreshIntervalDays: ByokRefreshIntervalDays
+): ServerByokDailyUsage {
   return {
     periodKey,
+    refreshIntervalDays,
     vocab_exam: 0,
     mock_test: 0,
     karaoke_translate: 0,
     karaoke_explain: 0,
+    cinema_translate: 0,
+    cinema_summary: 0,
     video_subtitle: 0,
     reading_analyze: 0,
     roleplay_custom: 0,
     roleplay_report: 0,
     shadowing_analyze: 0,
     translate_ai: 0,
+    community_plot_twist: 0,
+    community_room_ai: 0,
     updatedAt: Date.now(),
   };
 }
 
 function normalizeServerByokUsage(
   raw: Partial<ServerByokDailyUsage> | undefined,
-  todayKey: string
+  expectedPeriodKey: string,
+  refreshIntervalDays: ByokRefreshIntervalDays
 ): ServerByokDailyUsage {
-  if (!raw || raw.periodKey !== todayKey) {
-    return createEmptyServerByokUsage(todayKey);
+  if (!raw || raw.periodKey !== expectedPeriodKey) {
+    return createEmptyServerByokUsage(expectedPeriodKey, refreshIntervalDays);
   }
   const cleanInt = (v: any) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
   };
   return {
-    periodKey: todayKey,
+    periodKey: expectedPeriodKey,
+    refreshIntervalDays,
     vocab_exam: cleanInt(raw.vocab_exam),
     mock_test: cleanInt(raw.mock_test),
     karaoke_translate: cleanInt(raw.karaoke_translate),
     karaoke_explain: cleanInt(raw.karaoke_explain),
+    cinema_translate: cleanInt(raw.cinema_translate),
+    cinema_summary: cleanInt(raw.cinema_summary),
     video_subtitle: cleanInt(raw.video_subtitle),
     reading_analyze: cleanInt(raw.reading_analyze),
     roleplay_custom: cleanInt(raw.roleplay_custom),
     roleplay_report: cleanInt(raw.roleplay_report),
     shadowing_analyze: cleanInt(raw.shadowing_analyze),
     translate_ai: cleanInt(raw.translate_ai),
+    community_plot_twist: cleanInt(raw.community_plot_twist),
+    community_room_ai: cleanInt(raw.community_room_ai),
+    resetAt: Number(raw.resetAt) || undefined,
     updatedAt: Number(raw.updatedAt) || Date.now(),
   };
 }
@@ -113,20 +142,28 @@ const BYOK_FEATURE_KEYS: ServerByokFeature[] = [
   "mock_test",
   "karaoke_translate",
   "karaoke_explain",
+  "cinema_translate",
+  "cinema_summary",
   "video_subtitle",
   "reading_analyze",
   "roleplay_custom",
   "roleplay_report",
   "shadowing_analyze",
   "translate_ai",
+  "community_plot_twist",
+  "community_room_ai",
 ];
 
-function getInMemoryByokUsage(uid: string, todayKey: string): ServerByokDailyUsage {
+function getInMemoryByokUsage(
+  uid: string,
+  expectedPeriodKey: string,
+  refreshIntervalDays: ByokRefreshIntervalDays
+): ServerByokDailyUsage {
   const existing = inMemoryByokUsageFallback.get(uid);
-  if (existing && existing.periodKey === todayKey) {
+  if (existing && existing.periodKey === expectedPeriodKey) {
     return { ...existing };
   }
-  return createEmptyServerByokUsage(todayKey);
+  return createEmptyServerByokUsage(expectedPeriodKey, refreshIntervalDays);
 }
 
 function setInMemoryByokUsage(uid: string, usage: ServerByokDailyUsage): void {
@@ -138,28 +175,41 @@ function setInMemoryByokUsage(uid: string, usage: ServerByokDailyUsage): void {
   inMemoryByokUsageFallback.set(uid, { ...usage });
 }
 
-function mergeServerByokUsageMax(
-  a: ServerByokDailyUsage,
-  b: ServerByokDailyUsage,
-  todayKey: string
+export function clearInMemoryByokUsage(uid: string): void {
+  if (!uid) return;
+  inMemoryByokUsageFallback.delete(uid);
+}
+
+function mergeServerByokUsage(
+  remote: ServerByokDailyUsage,
+  mem: ServerByokDailyUsage,
+  expectedPeriodKey: string,
+  refreshIntervalDays: ByokRefreshIntervalDays
 ): ServerByokDailyUsage {
-  const merged = createEmptyServerByokUsage(todayKey);
-  for (const key of BYOK_FEATURE_KEYS) {
-    merged[key] = Math.max(a[key] || 0, b[key] || 0);
+  // If remote was explicitly reset (e.g., on tier upgrade) more recently than mem, trust remote immediately!
+  if (remote.resetAt && remote.resetAt >= (mem.updatedAt || 0)) {
+    return { ...remote };
   }
-  merged.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0, Date.now());
+  const merged = createEmptyServerByokUsage(expectedPeriodKey, refreshIntervalDays);
+  for (const key of BYOK_FEATURE_KEYS) {
+    merged[key] = Math.max(remote[key] || 0, mem[key] || 0);
+  }
+  merged.resetAt = remote.resetAt || mem.resetAt;
+  merged.updatedAt = Math.max(remote.updatedAt || 0, mem.updatedAt || 0, Date.now());
   return merged;
 }
 
 export async function getServerByokDailyUsage(
   db: Firestore | null,
-  uid: string
+  uid: string,
+  intervalDays: ByokRefreshIntervalDays = 5
 ): Promise<ServerByokDailyUsage> {
-  const todayKey = getServerPacificPeriodKey();
+  const cycle = getServerByokCycleInfo(intervalDays);
+  const expectedPeriodKey = cycle.periodKey;
   if (!uid) {
-    return createEmptyServerByokUsage(todayKey);
+    return createEmptyServerByokUsage(expectedPeriodKey, intervalDays);
   }
-  const memFallback = getInMemoryByokUsage(uid, todayKey);
+  const memFallback = getInMemoryByokUsage(uid, expectedPeriodKey, intervalDays);
   if (!db) {
     return memFallback;
   }
@@ -167,29 +217,52 @@ export async function getServerByokDailyUsage(
     const ref = db.doc(`users/${uid}/settings/byok_daily_usage`);
     const snap = await ref.get();
     const remote = snap.exists
-      ? normalizeServerByokUsage(snap.data() as Partial<ServerByokDailyUsage>, todayKey)
-      : createEmptyServerByokUsage(todayKey);
-    const merged = mergeServerByokUsageMax(remote, memFallback, todayKey);
+      ? normalizeServerByokUsage(
+          snap.data() as Partial<ServerByokDailyUsage>,
+          expectedPeriodKey,
+          intervalDays
+        )
+      : createEmptyServerByokUsage(expectedPeriodKey, intervalDays);
+    const merged = mergeServerByokUsage(remote, memFallback, expectedPeriodKey, intervalDays);
     setInMemoryByokUsage(uid, merged);
     return merged;
   } catch (err) {
-    console.error("[AiBillingGuard] Failed to read BYOK daily usage, using in-memory fallback:", err);
+    console.error("[AiBillingGuard] Failed to read BYOK usage, using in-memory fallback:", err);
     return memFallback;
   }
+}
+
+export async function getServerByokUsageForUser(
+  db: Firestore | null,
+  authUser: VerifiedAuthUser,
+  knownSub?: ServerSubscriptionState | null
+): Promise<{ usage: ServerByokDailyUsage; cycleInfo: ServerByokCycleInfo }> {
+  const sub = knownSub || (await loadEffectiveServerSubscription(db, authUser));
+  const regularAdmin = isServerAdmin(authUser) && !isServerSuperAdmin(authUser);
+  const intervalDays = getServerByokRefreshIntervalDays(
+    sub.tier,
+    regularAdmin,
+    Boolean(sub.lifetimeByokUnlimited)
+  );
+  const cycleInfo = getServerByokCycleInfo(intervalDays);
+  const usage = await getServerByokDailyUsage(db, authUser.uid, intervalDays);
+  return { usage, cycleInfo };
 }
 
 export async function incrementServerByokUsageAtomic(
   db: Firestore | null,
   uid: string,
-  feature: ServerByokFeature
+  feature: ServerByokFeature,
+  intervalDays: ByokRefreshIntervalDays = 5
 ): Promise<ServerByokDailyUsage> {
-  const todayKey = getServerPacificPeriodKey();
+  const cycle = getServerByokCycleInfo(intervalDays);
+  const expectedPeriodKey = cycle.periodKey;
   if (!uid) {
-    return createEmptyServerByokUsage(todayKey);
+    return createEmptyServerByokUsage(expectedPeriodKey, intervalDays);
   }
   const limit = SERVER_BYOK_DAILY_LIMITS[feature];
   const incrementLocalFallback = (): ServerByokDailyUsage => {
-    const current = getInMemoryByokUsage(uid, todayKey);
+    const current = getInMemoryByokUsage(uid, expectedPeriodKey, intervalDays);
     const updated: ServerByokDailyUsage = {
       ...current,
       [feature]: Math.min(limit, (current[feature] || 0) + 1),
@@ -208,22 +281,33 @@ export async function incrementServerByokUsageAtomic(
       const snap = await tx.get(ref);
       const remote = normalizeServerByokUsage(
         snap.exists ? (snap.data() as Partial<ServerByokDailyUsage>) : undefined,
-        todayKey
+        expectedPeriodKey,
+        intervalDays
       );
-      const current = mergeServerByokUsageMax(remote, getInMemoryByokUsage(uid, todayKey), todayKey);
+      const current = mergeServerByokUsage(
+        remote,
+        getInMemoryByokUsage(uid, expectedPeriodKey, intervalDays),
+        expectedPeriodKey,
+        intervalDays
+      );
       const nextCount = Math.min(limit, (current[feature] || 0) + 1);
       const next: ServerByokDailyUsage = {
         ...current,
+        periodKey: expectedPeriodKey,
+        refreshIntervalDays: intervalDays,
         [feature]: nextCount,
         updatedAt: Date.now(),
       };
-      tx.set(ref, next, { merge: true });
+      // Strip undefined resetAt before writing to Firestore
+      const firestorePayload: Record<string, any> = { ...next };
+      if (firestorePayload.resetAt === undefined) delete firestorePayload.resetAt;
+      tx.set(ref, firestorePayload, { merge: true });
       return next;
     });
     setInMemoryByokUsage(uid, updated);
     return updated;
   } catch (err) {
-    console.error("[AiBillingGuard] Failed to increment BYOK daily usage in Firestore, using in-memory fallback:", err);
+    console.error("[AiBillingGuard] Failed to increment BYOK usage in Firestore, using in-memory fallback:", err);
     return incrementLocalFallback();
   }
 }
@@ -242,6 +326,12 @@ export interface ReserveAiOptions {
   explicitCreditConsent?: boolean;
   missingConsentStatus?: number;
   missingConsentPayload?: Record<string, any>;
+  /**
+   * When true, strictly enforces full-page access (Paid plan >= 69 THB, Testing 30d, or Lifetime All-Pages)
+   * on the server BEFORE running AI or spending credits.
+   */
+  requireFullPageAccess?: boolean;
+  featureLockedMessage?: string;
 }
 
 export interface ReserveAiResult {
@@ -251,6 +341,7 @@ export interface ReserveAiResult {
   mode?: "byok" | "credits";
   cleanByokKey?: string | null;
   subscription?: ServerSubscriptionState | null;
+  cycleInfo?: ServerByokCycleInfo | null;
   /** Call ONLY after the AI operation succeeds (increments BYOK quota for BYOK mode) */
   commitSuccess?: () => Promise<{
     subscription: ServerSubscriptionState | null;
@@ -261,8 +352,9 @@ export interface ReserveAiResult {
 }
 
 /**
- * Server-Authoritative AI Billing & BYOK Quota Gatekeeper.
- * - BYOK mode: Strictly enforces server-side daily quota (users/{uid}/settings/byok_daily_usage) and NEVER falls back to server API key.
+ * Server-Authoritative AI Billing, Feature Access & BYOK Cadence Gatekeeper.
+ * - Full-Page Access Check: Enforces locked premium pages/modes on the server before invoking Gemini.
+ * - BYOK mode: Strictly enforces server-side fixed-calendar cycle quota (5/3/2/1 days by tier) and NEVER falls back to server API key.
  * - Credit mode: Strictly deducts credits atomically in Firestore BEFORE calling Gemini, and auto-refunds on rollback().
  */
 export async function reserveAiExecution(
@@ -270,6 +362,23 @@ export async function reserveAiExecution(
   authUser: VerifiedAuthUser,
   opts: ReserveAiOptions
 ): Promise<ReserveAiResult> {
+  const effectiveSub = await loadEffectiveServerSubscription(db, authUser);
+
+  // ── Feature / Page Lock Enforcement (Server-Authoritative) ──
+  if (opts.requireFullPageAccess && !hasServerFullPageAccess(effectiveSub, authUser)) {
+    return {
+      ok: false,
+      status: 403,
+      payload: {
+        featureLocked: true,
+        requiresFullPageAccess: true,
+        error:
+          opts.featureLockedMessage ||
+          "ฟีเจอร์นี้เปิดให้เฉพาะสมาชิกแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือผู้ถือสิทธิ์ปลดล็อกทุกหน้าตลอดชีพครับ",
+      },
+    };
+  }
+
   const cleanByokKey =
     typeof opts.byokKey === "string" && opts.byokKey.trim().length > 15
       ? opts.byokKey.trim()
@@ -277,19 +386,36 @@ export async function reserveAiExecution(
 
   const isByokMode = Boolean(opts.preferByok && cleanByokKey);
 
-  // ── Mode A: Customer BYOK Key (0 server API cost, server-enforced daily quota) ──
+  // ── Mode A: Customer BYOK Key (0 server API cost, server-enforced tiered cadence quota) ──
   if (isByokMode) {
+    const regularAdmin = isServerAdmin(authUser) && !isServerSuperAdmin(authUser);
+    const intervalDays = getServerByokRefreshIntervalDays(
+      effectiveSub.tier,
+      regularAdmin,
+      Boolean(effectiveSub.lifetimeByokUnlimited)
+    );
+    const cycleInfo = getServerByokCycleInfo(intervalDays);
     const limit = SERVER_BYOK_DAILY_LIMITS[opts.feature];
-    const currentUsage = await getServerByokDailyUsage(db, authUser.uid);
+    const currentUsage = await getServerByokDailyUsage(db, authUser.uid, intervalDays);
     const used = currentUsage[opts.feature] || 0;
+
     if (used >= limit) {
+      const cadenceNote =
+        intervalDays === 1
+          ? `ครบโควตาประจำวัน (${limit} ครั้ง/วัน) แล้ว (รีเซ็ต 15:00 น.)`
+          : `ครบโควตารอบนี้ (${limit} ครั้ง / รีเฟรช${cycleInfo.cadenceLabelThai}) แล้ว (รีเซ็ตรอบถัดไป ${cycleInfo.nextResetLabelThai})`;
       return {
         ok: false,
         status: 429,
         payload: {
           byokDailyExhausted: true,
           byokQuotaExhausted: true,
-          error: `ใช้สิทธิ์ฟรี BYOK ครบโควตาประจำวัน (${limit} ครั้ง/วัน) แล้ว (รีเซ็ต 15:00 น.) กรุณาใช้เครดิตในแอปทำต่อได้ทันทีครับ`,
+          refreshIntervalDays: intervalDays,
+          cadenceLabelThai: cycleInfo.cadenceLabelThai,
+          nextResetLabelThai: cycleInfo.nextResetLabelThai,
+          nextResetAtMs: cycleInfo.nextResetAtMs,
+          daysUntilReset: cycleInfo.daysUntilReset,
+          error: `ใช้สิทธิ์ฟรี BYOK ${cadenceNote} สามารถใช้เครดิตทำต่อหรืออัปเกรดแพ็กเกจเพื่อรีเฟรชสิทธิ์ทันทีครับ`,
         },
       };
     }
@@ -299,11 +425,17 @@ export async function reserveAiExecution(
       ok: true,
       mode: "byok",
       cleanByokKey,
-      subscription: null,
+      subscription: effectiveSub,
+      cycleInfo,
       commitSuccess: async () => {
         if (settled) return { subscription: null, byokUsage: null };
         settled = true;
-        const byokUsage = await incrementServerByokUsageAtomic(db, authUser.uid, opts.feature);
+        const byokUsage = await incrementServerByokUsageAtomic(
+          db,
+          authUser.uid,
+          opts.feature,
+          intervalDays
+        );
         return { subscription: null, byokUsage };
       },
       rollback: async () => {
@@ -359,6 +491,7 @@ export async function reserveAiExecution(
     mode: "credits",
     cleanByokKey: null,
     subscription: deduction.subscription,
+    cycleInfo: null,
     commitSuccess: async () => {
       settled = true;
       return { subscription: deduction.subscription, byokUsage: null };
@@ -375,3 +508,4 @@ export async function reserveAiExecution(
     },
   };
 }
+

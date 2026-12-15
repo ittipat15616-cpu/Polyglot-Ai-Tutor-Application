@@ -27,8 +27,11 @@ interface SrsReviewDeckProps {
 const SOURCE_LABELS_TH: Record<string, string> = {
   lessons: 'คลังคำศัพท์',
   flashcards: 'แฟลชการ์ด',
+  cinema: 'โรงหนังภาษา',
   karaoke: 'คาราโอเกะ',
   reading: 'อ่านเรื่องสั้น',
+  translator: 'แปลภาษา',
+  vocab_exam: 'สอบคำศัพท์',
   manual: 'เพิ่มเอง',
 };
 

@@ -105,6 +105,11 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
       }
     } catch (err: any) {
       if (err instanceof TranslatorAiError) {
+        if (!paidWithCredits && err.serviceUnavailable) {
+          setPendingArgs({ payload, ctx, tLang });
+          setFallbackModalReason('byok_google_503');
+          return;
+        }
         if (!paidWithCredits && (err.byokQuotaExhausted || err.byokInvalidKey)) {
           setPendingArgs({ payload, ctx, tLang });
           setFallbackModalReason('byok_google_429');
@@ -343,7 +348,7 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
                 {!hasByok && (
                   <span className="text-amber-700 font-medium">
-                    ใช้สิทธิ์ BYOK ฟรีวันละ 150 ครั้ง หรือ 1 เครดิต/ครั้ง
+                    ใช้สิทธิ์ BYOK ฟรี 80 ครั้ง/รอบ หรือ 1 เครดิต/ครั้ง
                   </span>
                 )}
                 {onSwitchToFreeText && (
@@ -422,7 +427,7 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                 >
                   <Key size={14} />
-                  <span>เชื่อมคีย์ฟรี BYOK (150 ครั้ง/วัน)</span>
+                  <span>เชื่อมคีย์ฟรี BYOK (80 ครั้ง/รอบ)</span>
                 </button>
               )}
             </div>
@@ -530,6 +535,14 @@ export const PhotoTranslatePanel: React.FC<PhotoTranslatePanelProps> = ({
           setPendingArgs(null);
           if (args) {
             await executeImageTranslation(args.payload, args.ctx, args.tLang, true);
+          }
+        }}
+        onRetryByok={async () => {
+          const args = pendingArgs || (imagePayload ? { payload: imagePayload, ctx: imageContext, tLang: targetLang } : null);
+          setFallbackModalReason(null);
+          setPendingArgs(null);
+          if (args) {
+            await executeImageTranslation(args.payload, args.ctx, args.tLang, false);
           }
         }}
       />

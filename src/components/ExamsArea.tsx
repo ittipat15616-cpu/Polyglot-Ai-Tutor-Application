@@ -7,6 +7,8 @@ import InteractiveExamViewer from './InteractiveExamViewer';
 import IeltsPracticeArea from './IeltsPracticeArea';
 import ToeicMockTestArea from './ToeicMockTestArea';
 import { saveModuleBookmark, loadModuleBookmark, ModuleBookmark } from '../services/userPersistence';
+import { YouTubeSnipNotice } from './snip/YouTubeSnipNotice';
+import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 
 
 const hskExamsData: Record<string, { id: string, name: string, videoId: string }[]> = {
@@ -273,6 +275,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <FullscreenSnipButton variant="light" />
                 <button 
                   onClick={() => setIsFullscreen(false)} 
                   title="ออกเต็มจอ"
@@ -321,6 +324,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
                           allowFullScreen
                         ></iframe>
                       </div>
+                      <YouTubeSnipNotice className="w-full max-w-3xl mt-2" />
                     </div>
                   ) : undefined
                 }
@@ -362,6 +366,7 @@ export default function ExamsArea({ activeLang, onAskAI }: { activeLang: 'EN' | 
                     allowFullScreen
                   ></iframe>
                 </div>
+                <YouTubeSnipNotice className="w-full max-w-3xl mt-2" />
                 <a
                   id="tutorial-cn-exam-yt-link"
                   href={`https://www.youtube.com/watch?v=${examData.videoId}`}

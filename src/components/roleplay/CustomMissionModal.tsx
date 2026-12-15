@@ -121,6 +121,11 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
         setNeedsLogin(true);
         throw new Error(json?.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้ AI สร้างด่านจำลองสถานการณ์ครับ');
       }
+      if (mode === 'byok' && (resp.status === 503 || resp.status === 504 || json?.serviceUnavailable || json?.timedOut)) {
+        setIsGenerating(false);
+        setFallbackReason('byok_google_503');
+        return;
+      }
       if (mode === 'byok' && (resp.status === 429 || json?.byokQuotaExhausted || json?.byokInvalidKey)) {
         setIsGenerating(false);
         setFallbackReason('byok_google_429');
@@ -227,9 +232,9 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
                   <>
                     <span className="inline-flex items-center gap-1.5 font-semibold">
                       <Key className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>สิทธิ์ฟรี BYOK สร้างด่านเองวันนี้:</span>
+                      <span>สิทธิ์ฟรี BYOK สร้างด่านเอง{quotaStatus.currentCycleNounThai}:</span>
                     </span>
-                    <span className="font-bold text-emerald-700">
+                    <span className="font-bold text-emerald-700 tabular-nums">
                       เหลือ {quotaStatus.remaining}/{quotaStatus.limit} ด่าน
                     </span>
                   </>
@@ -237,7 +242,7 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
                   <>
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      <span>ใช้ {CREDIT_COST} เครดิต/ด่าน หรือเชื่อม BYOK ฟรี {quotaStatus.limit} ด่าน/วัน</span>
+                      <span>ใช้ {CREDIT_COST} เครดิต/ด่าน หรือเชื่อม BYOK ฟรี {quotaStatus.limit} ด่าน/{quotaStatus.perCycleUnitThai}</span>
                     </span>
                     <button
                       type="button"
@@ -378,6 +383,7 @@ export const CustomMissionModal: React.FC<CustomMissionModalProps> = ({
           creditCost={CREDIT_COST}
           isBusy={isGenerating}
           onUseCredits={() => executeGenerate('credits')}
+          onRetryByok={() => executeGenerate('byok')}
         />
       )}
     </>

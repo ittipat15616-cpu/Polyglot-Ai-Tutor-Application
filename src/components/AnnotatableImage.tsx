@@ -480,12 +480,13 @@ export default function AnnotatableImage({
         <>
           <canvas
             ref={canvasRef}
+            data-snip-annotation-canvas="true"
             className={`absolute top-0 left-0 w-full h-full ${
               annotationState.activeTool === 'text' ? 'cursor-text' : 
               annotationState.activeTool === 'sticker' ? 'cursor-copy' : 
               annotationState.activeTool === 'none' ? 'cursor-auto' : 'cursor-crosshair'
             }`}
-            style={{ pointerEvents: isActive ? 'auto' : 'none' }}
+            style={{ pointerEvents: isActive && annotationState.activeTool !== 'none' ? 'auto' : 'none' }}
             onMouseDown={startDraw}
             onTouchStart={startDraw}
             onDragEnter={(e) => {

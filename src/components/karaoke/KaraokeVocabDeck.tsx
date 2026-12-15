@@ -22,9 +22,27 @@ export const KaraokeVocabDeck: React.FC<KaraokeVocabDeckProps> = ({
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const isChinese = language === 'zh';
 
+  const speechLocaleMap: Record<string, string> = {
+    en: 'en-US',
+    zh: 'zh-CN',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    th: 'th-TH',
+    fr: 'fr-FR',
+    es: 'es-ES',
+    de: 'de-DE',
+    vi: 'vi-VN',
+    id: 'id-ID',
+    it: 'it-IT',
+    pt: 'pt-PT',
+    ru: 'ru-RU',
+    hi: 'hi-IN',
+    ar: 'ar-SA',
+  };
+
   const speakWord = async (text: string, idx: number) => {
     setSpeakingIdx(idx);
-    if (isUserSignedIn()) {
+    if (isUserSignedIn() && (language === 'en' || language === 'zh')) {
       try {
         const voice = isChinese ? 'zh-CN-XiaoxiaoNeural' : 'en-US-JennyNeural';
         const res = await fetch('/api/synthesize', {
@@ -44,10 +62,10 @@ export const KaraokeVocabDeck: React.FC<KaraokeVocabDeckProps> = ({
         }
       } catch {}
     }
-    // Browser SpeechSynthesis fallback
+    // Browser SpeechSynthesis fallback (supports all multi-language locales)
     try {
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = isChinese ? 'zh-CN' : 'en-US';
+      utter.lang = speechLocaleMap[language] || 'en-US';
       utter.onend = () => setSpeakingIdx(null);
       utter.onerror = () => setSpeakingIdx(null);
       window.speechSynthesis.speak(utter);

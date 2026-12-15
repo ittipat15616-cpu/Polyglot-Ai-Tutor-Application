@@ -85,7 +85,7 @@ const SmartCanvas = forwardRef<SmartCanvasRef, SmartCanvasProps>(({ commands }, 
 
   return (
     <div ref={containerRef} className="absolute inset-0 pointer-events-none z-50">
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+      <canvas ref={canvasRef} data-snip-annotation-canvas="true" className="absolute inset-0 w-full h-full" />
     </div>
   );
 });

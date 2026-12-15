@@ -8,6 +8,7 @@ import { hsk4Keywords } from './hsk4Keywords';
 import { hsk5WritingPrompts } from './hsk5Keywords';
 import { hsk6Articles } from './hsk6Articles';
 import { getFirebaseAuthHeaders } from '../services/authHeaders';
+import { WritingEvaluationItem } from '../services/userPersistence';
 
 export interface ExamResult {
   totalScore: number;
@@ -25,6 +26,7 @@ export interface ExamResult {
     isCorrect: boolean;
     explanationThai: string;
   }[];
+  aiWritingEvaluations?: WritingEvaluationItem[];
 }
 
 export interface HskGradingByokOptions {
@@ -246,12 +248,15 @@ export async function gradeExam(
     }
 
     // Batch-grade HSK4 Q96-100 in 1 single API call
+    const aiWritingEvaluations: WritingEvaluationItem[] = [];
     const hsk4BatchItems = [];
+    const hsk4KeywordMap = new Map<string, string>();
     for (let i = 96; i <= 100; i++) {
       const qNum = i.toString();
       const userAns = (userAnswers[qNum] || "").trim();
       if (userAns !== "") {
         const keyword = hsk4Keywords[examId]?.[qNum] || "";
+        hsk4KeywordMap.set(qNum, keyword);
         hsk4BatchItems.push({
           questionNumber: qNum,
           maxScore: 8,
@@ -279,6 +284,7 @@ export async function gradeExam(
         err.byokInvalidKey = Boolean(data.byokInvalidKey);
         err.authRequired = Boolean(data.authRequired || (response.status === 401 && !data.byokInvalidKey));
         err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || response.status === 429);
+        err.serviceUnavailable = Boolean(data.serviceUnavailable || data.timedOut || response.status === 503 || response.status === 504);
         throw err;
       }
       const gradedMap = new Map<string, { score: number; feedback: string }>();
@@ -296,6 +302,16 @@ export async function gradeExam(
           writingScore += g.score;
           r.isCorrect = g.score === 8;
           r.explanationThai = g.feedback;
+          const kw = hsk4KeywordMap.get(r.questionNumber) || "";
+          aiWritingEvaluations.push({
+            itemLabel: `ข้อ ${r.questionNumber} (แต่งประโยค HSK4)`,
+            questionNumber: r.questionNumber,
+            promptHint: kw ? `คำศัพท์ที่กำหนด: ${kw}` : undefined,
+            studentAnswer: r.userAnswer,
+            score: g.score,
+            maxScore: 8,
+            aiFeedback: g.feedback,
+          });
         }
       }
     }
@@ -314,7 +330,8 @@ export async function gradeExam(
         reading: { score: readingScore, max: 100 },
         writing: { score: writingScore, max: 100 }
       },
-      results
+      results,
+      aiWritingEvaluations,
     };
   }
 
@@ -362,10 +379,12 @@ export async function gradeExam(
     }
 
     // Batch-grade HSK5 Q99-100 in 1 single API call
+    const aiWritingEvaluations: WritingEvaluationItem[] = [];
     const hsk5BatchItems = [];
+    const keywordList = hsk5WritingPrompts[examId]?.q99_keywords.join('、') || "";
+    const imageTopic = hsk5WritingPrompts[examId]?.q100_image_topic || "";
     const ans99 = (userAnswers["99"] || "").trim();
     if (ans99 !== "") {
-      const keywordList = hsk5WritingPrompts[examId]?.q99_keywords.join('、') || "";
       hsk5BatchItems.push({
         questionNumber: "99",
         maxScore: 30,
@@ -375,7 +394,6 @@ export async function gradeExam(
     }
     const ans100 = (userAnswers["100"] || "").trim();
     if (ans100 !== "") {
-      const imageTopic = hsk5WritingPrompts[examId]?.q100_image_topic || "";
       hsk5BatchItems.push({
         questionNumber: "100",
         maxScore: 30,
@@ -402,6 +420,7 @@ export async function gradeExam(
         err.byokInvalidKey = Boolean(data.byokInvalidKey);
         err.authRequired = Boolean(data.authRequired || (response.status === 401 && !data.byokInvalidKey));
         err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || response.status === 429);
+        err.serviceUnavailable = Boolean(data.serviceUnavailable || data.timedOut || response.status === 503 || response.status === 504);
         throw err;
       }
       const gradedMap = new Map<string, { score: number; feedback: string }>();
@@ -419,6 +438,25 @@ export async function gradeExam(
           writingScore += g.score;
           r.isCorrect = g.score === 30;
           r.explanationThai = g.feedback;
+          aiWritingEvaluations.push({
+            itemLabel:
+              r.questionNumber === "99"
+                ? "ข้อ 99 (เรียงความจากคำศัพท์ HSK5)"
+                : "ข้อ 100 (เรียงความบรรยายภาพ HSK5)",
+            questionNumber: r.questionNumber,
+            promptHint:
+              r.questionNumber === "99"
+                ? keywordList
+                  ? `คำศัพท์ที่กำหนด: ${keywordList}`
+                  : undefined
+                : imageTopic
+                ? `หัวข้อภาพ: ${imageTopic}`
+                : undefined,
+            studentAnswer: r.userAnswer,
+            score: g.score,
+            maxScore: 30,
+            aiFeedback: g.feedback,
+          });
         }
       }
     }
@@ -437,7 +475,8 @@ export async function gradeExam(
         reading: { score: readingScore, max: 100 },
         writing: { score: writingScore, max: 100 }
       },
-      results
+      results,
+      aiWritingEvaluations,
     };
   }
 
@@ -447,6 +486,7 @@ export async function gradeExam(
     let readingCorrect = 0;
     let writingScore = 0;
     const results = [];
+    const aiWritingEvaluations: WritingEvaluationItem[] = [];
     
     for (let i = 1; i <= 101; i++) {
       const qNum = i.toString();
@@ -502,11 +542,22 @@ export async function gradeExam(
               err.byokInvalidKey = Boolean(parsed.byokInvalidKey);
               err.authRequired = Boolean(parsed.authRequired || (response.status === 401 && !parsed.byokInvalidKey));
               err.byokQuotaExhausted = Boolean(parsed.byokQuotaExhausted || response.status === 429);
+              err.serviceUnavailable = Boolean(parsed.serviceUnavailable || parsed.timedOut || response.status === 503 || response.status === 504);
               throw err;
             }
-            writingScore += Number(parsed.score) || 0;
-            isCorrect = Number(parsed.score) === 100;
+            const q101Score = Math.max(0, Math.min(100, Number(parsed.score) || 0));
+            writingScore += q101Score;
+            isCorrect = q101Score === 100;
             explanationThai = parsed.feedback || "";
+            aiWritingEvaluations.push({
+              itemLabel: "ข้อ 101 (ย่อความบทความ HSK6)",
+              questionNumber: "101",
+              promptHint: "ย่อความบทความประมาณ 400 ตัวอักษรพร้อมตั้งชื่อเรื่อง",
+              studentAnswer: userAns,
+              score: q101Score,
+              maxScore: 100,
+              aiFeedback: explanationThai,
+            });
           } catch (e: any) {
             console.error("AI Grading error:", e);
             throw e;
@@ -540,7 +591,8 @@ export async function gradeExam(
         reading: { score: readingScore, max: 100 },
         writing: { score: writingScore, max: 100 }
       },
-      results
+      results,
+      aiWritingEvaluations,
     };
   }
 

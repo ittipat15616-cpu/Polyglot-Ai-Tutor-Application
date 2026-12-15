@@ -88,6 +88,7 @@ export const TRANSLATOR_TONES: Array<{
 
 export interface BasicTranslateResponse {
   translatedText: string;
+  normalizedSourceText?: string;
   reading?: string;
   sourceReading?: string;
   detectedSourceLang: TranslatorLang;

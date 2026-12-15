@@ -3,7 +3,6 @@ import { ChevronLeft, Clock, Send, Key, LogIn } from 'lucide-react';
 import { auth } from '../firebase';
 import { openLoginModal } from '../services/authHeaders';
 import { saveMockTestResult } from '../services/userPersistence';
-import { logMistakesBatch } from '../services/mistakeService';
 import { applyServerSubscriptionSnapshot, deductCredit, loadUserSubscription } from '../services/subscriptionService';
 import {
   consumeByokFreeQuota,
@@ -152,36 +151,21 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
       }
 
       setResult(resultData);
+      const aiWritingItems = resultData.aiWritingEvaluations || [];
       await saveMockTestResult({
         examId,
         title: `ข้อสอบจำลอง ${level} (${examId})`,
         lang: 'CN',
         level,
-        part: 'Full Exam',
+        part: aiWritingItems.length > 0 ? 'Full Exam + AI Writing' : 'Full Exam',
         score: resultData.totalScore,
         maxScore: resultData.maxScore,
         isPass: resultData.isPass,
-        resultsBreakdown: resultData.results,
+        partScores: resultData.parts,
+        hasAiWriting: aiWritingItems.length > 0,
+        writingEvaluations: aiWritingItems,
         createdAt: Date.now()
       });
-
-      // Auto-capture wrong attempted HSK mock test items into Smart Mistake Notebook
-      const wrongItems = (resultData.results || []).filter((r) => !r.isCorrect);
-      const attemptedWrong = wrongItems.filter((r) => (r.userAnswer || '').trim() !== '');
-      const toCapture = (attemptedWrong.length > 0 ? attemptedWrong : wrongItems.slice(0, 10)).slice(0, 35);
-      if (toCapture.length > 0) {
-        logMistakesBatch(
-          toCapture.map((r) => ({
-            lang: 'CN' as const,
-            source: 'mock_test' as const,
-            sourceLabel: `จำลองสอบ ${level} (${examId})`,
-            prompt: `ข้อสอบจำลอง ${level} ชุด ${examId} • ข้อที่ ${r.questionNumber}`,
-            userWrongAnswer: r.userAnswer || '(ไม่ได้ตอบ)',
-            correctAnswer: r.correctAnswer || '',
-            explanationTh: r.explanationThai,
-          }))
-        ).catch(() => {});
-      }
     } catch (err: any) {
       console.error(err);
       if (needsAi && !shouldTryByok) {
@@ -198,6 +182,10 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
       }
       if (shouldTryByok && (err?.byokQuotaExhausted || err?.byokInvalidKey || err?.status === 429)) {
         setFallbackModal({ open: true, reason: 'byok_google_429' });
+        return;
+      }
+      if (shouldTryByok && (err?.serviceUnavailable || err?.status === 503 || err?.status === 504)) {
+        setFallbackModal({ open: true, reason: 'byok_google_503' });
         return;
       }
       setErrorBanner(err?.message || 'เกิดข้อผิดพลาดในการตรวจข้อสอบ กรุณาลองใหม่อีกครั้ง');
@@ -318,7 +306,7 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
                   : 'bg-amber-50 text-amber-800 border-amber-200'
               }`}>
                 <Key size={12} />
-                {byokQuota.canUseFree ? `BYOK ฟรี ${byokQuota.remaining}/${byokQuota.limit}` : 'BYOK ครบโควตาวันนี้'}
+                {byokQuota.canUseFree ? `BYOK ฟรี ${byokQuota.remaining}/${byokQuota.limit}` : `BYOK ครบโควตา${byokQuota.currentCycleNounThai}`}
               </span>
             )}
           </div>
@@ -368,7 +356,7 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
               เมื่อส่งข้อสอบแล้วระบบจะตรวจคำตอบทันที{' '}
               {doesHskExamNeedAi(level, answersRef.current)
                 ? byokQuota.canUseFree
-                  ? `(ใช้สิทธิ์ฟรี BYOK เหลือ ${byokQuota.remaining}/${byokQuota.limit} วันนี้ • 0 เครดิต)`
+                  ? `(ใช้สิทธิ์ฟรี BYOK เหลือ ${byokQuota.remaining}/${byokQuota.limit} ${byokQuota.currentCycleNounThai} • 0 เครดิต)`
                   : '(ตรวจพาร์ทเขียนด้วย AI ใช้ 3 เครดิต)'
                 : '(ตรวจพาร์ทฟัง/อ่านอัตโนมัติฟรี 0 เครดิต)'}
             </p>
@@ -406,6 +394,14 @@ export default function MockTestArea({ level, examId, videoId, onExit }: MockTes
           setFallbackModal((prev) => ({ ...prev, open: false }));
           handleSubmit(true);
         }}
+        onRetryByok={
+          fallbackModal.reason === 'byok_google_503'
+            ? () => {
+                setFallbackModal((prev) => ({ ...prev, open: false }));
+                handleSubmit(false);
+              }
+            : undefined
+        }
       />
     </div>
   );

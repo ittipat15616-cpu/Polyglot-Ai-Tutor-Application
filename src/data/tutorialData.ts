@@ -1389,7 +1389,7 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       {
         targetId: 'tutorial-translate-lang-engine',
         title: 'เลือกคู่ภาษา & สลับโหมดฟรีไม่อั้น / AI เจาะลึก',
-        robotSpeech: 'รองรับ 5 ภาษา (ไทย อังกฤษ จีน ญี่ปุ่น เกาหลี) พร้อมตรวจจับภาษาอัตโนมัติครับ โหมด "แบบฟรีไม่อั้น" ใช้ฟรีตลอด 0 เครดิต ส่วนโหมด "ใช้ AI เจาะลึก" จะช่วยปรับโทน แยกศัพท์ และอธิบายไวยากรณ์ (ใช้ BYOK ฟรี 150 ครั้ง/วัน หรือ 1 เครดิต/ครั้ง)',
+        robotSpeech: 'รองรับ 5 ภาษา (ไทย อังกฤษ จีน ญี่ปุ่น เกาหลี) พร้อมตรวจจับภาษาอัตโนมัติครับ โหมด "แบบฟรีไม่อั้น" ใช้ฟรีตลอด 0 เครดิต ส่วนโหมด "ใช้ AI เจาะลึก" จะช่วยปรับโทน แยกศัพท์ และอธิบายไวยากรณ์ (ใช้ BYOK ฟรี 80 ครั้ง/รอบ หรือ 1 เครดิต/ครั้ง)',
         placement: 'bottom',
         interactionMode: 'manual_next',
         fallbackHint: 'สลับมาที่แท็บ "แปลข้อความ & โทน" ด้านบนเพื่อดูแถบเลือกภาษาและเครื่องมือแปลครับ',
@@ -1445,7 +1445,7 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       {
         targetId: 'tutorial-translate-photo-upload',
         title: 'ถ่ายรูปด้วยกล้อง หรืออัปโหลดภาพจากเครื่อง',
-        robotSpeech: 'กดถ่ายรูปสดจากกล้องมือถือหรือลากวางไฟล์ภาพลงที่นี่ได้เลยครับ AI อ่านข้อความในภาพได้ครบทั้งไทย อังกฤษ จีน ญี่ปุ่น และเกาหลี (ใช้สิทธิ์ BYOK ฟรี 150 ครั้ง/วัน หรือ 1 เครดิต/ครั้ง)',
+        robotSpeech: 'กดถ่ายรูปสดจากกล้องมือถือหรือลากวางไฟล์ภาพลงที่นี่ได้เลยครับ AI อ่านข้อความในภาพได้ครบทั้งไทย อังกฤษ จีน ญี่ปุ่น และเกาหลี (ใช้สิทธิ์ BYOK ฟรี 80 ครั้ง/รอบ หรือ 1 เครดิต/ครั้ง)',
         placement: 'right',
         interactionMode: 'manual_next',
         fallbackHint: 'กล่องถ่ายรูปและอัปโหลดภาพอยู่ฝั่งซ้ายของโหมด "แปลรูปภาพ / เมนู" ครับ',
@@ -1460,8 +1460,8 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       },
       {
         targetId: 'tutorial-translate-byok-btn',
-        title: 'ตรวจสอบสิทธิ์ AI เจาะลึก (BYOK 150 ครั้ง/วัน)',
-        robotSpeech: 'เชื่อม Gemini API Key ส่วนตัวที่นี่เพื่อรับสิทธิ์ใช้แปลรูปภาพและโหมด AI เจาะลึกฟรีวันละ 150 ครั้ง (เมื่อครบสิทธิ์จึงค่อยใช้ 1 เครดิต/ครั้ง) ครับ',
+        title: 'ตรวจสอบสิทธิ์ AI เจาะลึก (BYOK 80 ครั้ง/รอบ)',
+        robotSpeech: 'เชื่อม Gemini API Key ส่วนตัวที่นี่เพื่อรับสิทธิ์ใช้แปลรูปภาพและโหมด AI เจาะลึกฟรี 80 ครั้ง/รอบ (เมื่อครบสิทธิ์จึงค่อยใช้ 1 เครดิต/ครั้ง) ครับ',
         placement: 'bottom',
         interactionMode: 'manual_next',
       },
@@ -1550,7 +1550,7 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       {
         targetId: 'tutorial-karaoke-byok-strip',
         title: 'สิทธิ์การใช้งานฟรี & BYOK สำหรับแปลเพลงใหม่',
-        robotSpeech: 'คลังเพลงแนะนำและเพลงจากชุมชนเปิดร้องฟรีทุกคน 100% ครับ ส่วนการเพิ่มเพลงใหม่จาก YouTube ที่ยังไม่เคยแปล หากเชื่อม BYOK จะได้ฟรีวันละ 10 เพลง หรือใช้ 2 เครดิต/เพลงครับ',
+        robotSpeech: 'คลังเพลงแนะนำและเพลงจากชุมชนเปิดร้องฟรีทุกคน 100% ครับ ส่วนการเพิ่มเพลงใหม่จาก YouTube ที่ยังไม่เคยแปล หากเชื่อม BYOK จะได้ฟรี 5 เพลงใหม่ต่อรอบ (เพลงแนะนำแปลฟรีไม่หักรอบ) หรือใช้ 2 เครดิต/เพลงครับ',
         placement: 'bottom',
         interactionMode: 'manual_next',
         fallbackHint: 'แถบแสดงสิทธิ์ฟรีและโควต้า BYOK อยู่ที่มุมขวาบนของหน้าคลังเพลงคาราโอเกะครับ',
@@ -1673,8 +1673,8 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       },
       {
         targetId: 'tutorial-reading-quiz',
-        title: 'ควิซวัดความเข้าใจท้ายเรื่อง (เชื่อมสมุดซ่อมจุดอ่อน)',
-        robotSpeech: 'อ่านจบแล้วมาทำควิซ 3 ข้อเช็กความเข้าใจพร้อมเฉลยภาษาไทยครับ ข้อไหนตอบผิดระบบจะส่งเข้า "สมุดซ่อมจุดอ่อน" ให้อัตโนมัติเพื่อให้กลับมาติวซ้ำจนแม่นครับ',
+        title: 'ควิซวัดความเข้าใจท้ายเรื่องพร้อมเฉลยละเอียด',
+        robotSpeech: 'อ่านจบแล้วมาทำควิซ 3 ข้อเช็กความเข้าใจพร้อมเฉลยและคำอธิบายภาษาไทยทันที เพื่อทบทวนว่าคุณจับใจความสำคัญของเรื่องได้ครบถ้วนครับ',
         placement: 'top',
         interactionMode: 'manual_next',
         fallbackHint: 'ควิซวัดความเข้าใจท้ายเรื่องจะอยู่ด้านล่างสุดของหน้าอ่านเรื่องสั้นครับ',
@@ -1691,7 +1691,7 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
       {
         targetId: 'tutorial-studyhub-tabs',
         title: 'ศูนย์รวมสมุดเรียนส่วนตัว 4 แท็บ',
-        robotSpeech: 'หน้าสมุดเรียนรวบรวมข้อมูลการเรียนจริงของคุณไว้ 4 แท็บครับ: พัฒนาการ & การ์ดแชร์, สมุดคำศัพท์ SRS, ซ่อมจุดอ่อน และประวัติการคอล AI (แยกสถิติภาษาอังกฤษ/จีนตามภาษาที่เลือกด้านบนครับ)',
+        robotSpeech: 'หน้าสมุดเรียนรวบรวมข้อมูลการเรียนจริงของคุณไว้ 4 แท็บครับ: พัฒนาการ & การ์ดแชร์, สมุดคำศัพท์ SRS, บันทึกผลสอบ (รวมผลตรวจข้อเขียน AI) และประวัติการคอล AI (แยกสถิติภาษาอังกฤษ/จีนตามภาษาที่เลือกด้านบนครับ)',
         placement: 'bottom',
         interactionMode: 'manual_next',
       },
@@ -1770,42 +1770,26 @@ export const TUTORIAL_SCRIPTS: Record<string, PageTutorial> = {
     ],
   },
 
-  study_hub_mistakes: {
-    pageId: 'study_hub_mistakes',
-    pageTitle: 'สมุดเรียน — สมุดซ่อมจุดอ่อนอัตโนมัติ',
-    shortTitle: 'สมุดซ่อมจุดอ่อน',
+  study_hub_exam_results: {
+    pageId: 'study_hub_exam_results',
+    pageTitle: 'สมุดเรียน — บันทึกผลสอบ & ผลตรวจข้อเขียน AI',
+    shortTitle: 'บันทึกผลสอบ',
     group: 'page',
     steps: [
       {
         targetId: 'tutorial-studyhub-tabs',
-        title: 'สมุดรวบรวมข้อผิดพลาดอัตโนมัติ',
-        robotSpeech: 'ทุกข้อที่คุณเคยตอบผิดจากหน้าสอบศัพท์ ข้อสอบ จำลองสอบ และควิซอ่านเรื่องสั้น จะถูกดึงมาเก็บไว้ในแท็บ "ซ่อมจุดอ่อน" นี้ให้อัตโนมัติโดยไม่ต้องจดเองครับ',
+        title: 'คลังบันทึกผลสอบและงานเขียนที่ AI ตรวจแล้ว',
+        robotSpeech: 'ทุกครั้งที่คุณทำข้อสอบจำลอง (HSK, IELTS หรือ TOEIC) ระบบจะบันทึกคะแนนรวม คะแนนรายพาร์ท และผลตรวจข้อเขียนจาก AI (แต่งประโยค เรียงความ ย่อความ HSK และ IELTS Writing) ไว้ในแท็บ "บันทึกผลสอบ" นี้ให้อัตโนมัติครับ',
         placement: 'bottom',
         interactionMode: 'manual_next',
       },
       {
-        targetId: 'tutorial-mistakes-metrics',
-        title: 'ระบบปลดล็อกซ่อมผ่านเมื่อตอบถูกติดกัน 2 รอบ',
-        robotSpeech: 'ดูจำนวนข้อที่รอซ่อม ข้อที่ใกล้ผ่านแล้ว (1/2 รอบ) และอัตรากำจัดจุดอ่อนทั้งหมด เมื่อคุณติวซ่อมและตอบถูกติดกัน 2 รอบ ข้อนั้นจะเลื่อนเป็น "ซ่อมผ่านแล้ว (Mastered)" อัตโนมัติครับ',
+        targetId: 'tutorial-studyhub-tabs',
+        title: 'กรองเฉพาะข้อเขียนที่ AI ตรวจ & เปิดอ่านคำแนะนำย้อนหลัง',
+        robotSpeech: 'คุณสามารถกดปุ่ม "เฉพาะที่มี AI ตรวจข้อเขียน" เพื่อกรองดูงานเขียนทั้งหมดได้ทันที พร้อมคลิกเปิดอ่านคำตอบที่คุณเขียน คะแนนรายข้อ และคำแนะนำจาก AI ย้อนหลังได้ตลอดเวลาครับ',
         placement: 'bottom',
         interactionMode: 'manual_next',
-        fallbackHint: 'กดแท็บ "ซ่อมจุดอ่อน" ด้านบนเพื่อดูสถิติจุดอ่อนของคุณครับ',
-      },
-      {
-        targetId: 'tutorial-mistakes-drill-btn',
-        title: 'เข้าโหมดติวซ่อมจุดอ่อนแบบเร่งรัด',
-        robotSpeech: 'กดปุ่มนี้เพื่อเริ่มเซสชันติวซ่อมเฉพาะข้อที่ยังผิดอยู่ (คัดข้อที่พลาดบ่อยสุดครั้งละสูงสุด 10 ข้อ) ช่วยปิดจุดอ่อนก่อนลงสนามสอบจริงได้เร็วที่สุดครับ',
-        placement: 'bottom',
-        interactionMode: 'manual_next',
-        fallbackHint: 'ปุ่ม "เริ่มติวซ่อมจุดอ่อน" จะปรากฏที่มุมขวาบนเมื่อคุณมีข้อผิดพลาดที่รอซ่อมในแท็บ "ซ่อมจุดอ่อน" ครับ',
-      },
-      {
-        targetId: 'tutorial-mistakes-toolbar',
-        title: 'กรองตามแหล่งที่มา · ดูเทียบเฉลย · ถาม AI อธิบาย',
-        robotSpeech: 'ค้นหาหรือกรองจุดอ่อนแยกตามประเภทข้อสอบ (สอบศัพท์/ข้อสอบ/จำลองสอบ/อ่านเรื่องสั้น) แต่ละการ์ดจะเทียบคำตอบที่เคยพลาดกับเฉลยและคำอธิบายไทย พร้อมปุ่มซ่อมรายข้อ เซฟศัพท์ หรือถาม AI เพิ่มเติมครับ',
-        placement: 'top',
-        interactionMode: 'manual_next',
-        fallbackHint: 'แถบค้นหาและรายการข้อผิดพลาดจะแสดงเมื่อคุณมีประวัติข้อที่เคยตอบผิดอย่างน้อย 1 ข้อครับ',
+        fallbackHint: 'กดแท็บ "บันทึกผลสอบ" ด้านบนเพื่อดูประวัติผลสอบและคำแนะนำข้อเขียน AI ของคุณครับ',
       },
     ],
   },
@@ -2215,9 +2199,9 @@ export function resolveTutorialTopics(
     pageKeys.push('reading', 'reading_reader');
     defaultKey = subContext === 'reader' ? 'reading_reader' : 'reading';
   } else if (activeTab === 'study_hub') {
-    pageKeys.push('study_hub', 'study_hub_wordbook', 'study_hub_mistakes', 'study_hub_call_history');
+    pageKeys.push('study_hub', 'study_hub_wordbook', 'study_hub_exam_results', 'study_hub_call_history');
     if (subContext === 'wordbook') defaultKey = 'study_hub_wordbook';
-    else if (subContext === 'mistakes') defaultKey = 'study_hub_mistakes';
+    else if (subContext === 'exam_results') defaultKey = 'study_hub_exam_results';
     else if (subContext === 'call_history') defaultKey = 'study_hub_call_history';
     else defaultKey = 'study_hub';
   } else if (TUTORIAL_SCRIPTS[activeTab]) {

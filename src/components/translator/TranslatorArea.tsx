@@ -7,6 +7,8 @@ import {
   Key,
   Sparkles,
   CheckCircle2,
+  Lock,
+  Crown,
 } from 'lucide-react';
 import {
   SavedPhraseItem,
@@ -34,6 +36,8 @@ import { emitTutorialContext } from '../../utils/tutorialContext';
 interface TranslatorAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
   onOpenByok: () => void;
+  hasFullPageAccess?: boolean;
+  onOpenSubscription?: (tab?: 'tiers' | 'lifetime') => void;
 }
 
 const STUDIO_MODES: Array<{
@@ -50,12 +54,13 @@ const STUDIO_MODES: Array<{
 export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
   activeLang,
   onOpenByok,
+  hasFullPageAccess = true,
+  onOpenSubscription,
 }) => {
   const [mode, setMode] = useState<TranslatorStudioMode>('text');
   const [hasByok, setHasByok] = useState<boolean>(() => hasActiveByokKey());
-  const [quotaRemaining, setQuotaRemaining] = useState<number>(
-    () => getByokQuotaStatus('translate_ai').remaining
-  );
+  const [translateQuota, setTranslateQuota] = useState(() => getByokQuotaStatus('translate_ai'));
+  const quotaRemaining = translateQuota.remaining;
   const [history, setHistory] = useState<TranslatorHistoryItem[]>(() => loadTranslatorHistory());
   const [savedPhrases, setSavedPhrases] = useState<SavedPhraseItem[]>(() => loadSavedPhrases());
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -78,16 +83,18 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
 
   const refreshQuotaAndByok = useCallback(() => {
     setHasByok(hasActiveByokKey());
-    setQuotaRemaining(getByokQuotaStatus('translate_ai').remaining);
+    setTranslateQuota(getByokQuotaStatus('translate_ai'));
   }, []);
 
   useEffect(() => {
     refreshQuotaAndByok();
     window.addEventListener('byok_key_updated', refreshQuotaAndByok);
     window.addEventListener('byok_quota_updated', refreshQuotaAndByok);
+    window.addEventListener('subscription_updated', refreshQuotaAndByok);
     return () => {
       window.removeEventListener('byok_key_updated', refreshQuotaAndByok);
       window.removeEventListener('byok_quota_updated', refreshQuotaAndByok);
+      window.removeEventListener('subscription_updated', refreshQuotaAndByok);
     };
   }, [refreshQuotaAndByok]);
 
@@ -148,13 +155,13 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
                 ? 'bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
             }`}
-            title="ตั้งค่า BYOK สำหรับโหมด AI เจาะลึก 150 ครั้ง/วัน"
+            title={`ตั้งค่า BYOK สำหรับโหมด AI เจาะลึก ${BYOK_DAILY_LIMITS.translate_ai} ครั้ง / ${translateQuota.perCycleUnitThai} (รีเฟรช${translateQuota.cadenceLabelThai})`}
           >
             {hasByok ? <Sparkles size={14} className="text-indigo-600" /> : <Key size={14} />}
-            <span>
+            <span className="tabular-nums">
               {hasByok
-                ? `AI เจาะลึก ${quotaRemaining}/${BYOK_DAILY_LIMITS.translate_ai}`
-                : 'เชื่อม BYOK (ฟรี 150/วัน)'}
+                ? `AI เจาะลึก ${quotaRemaining}/${BYOK_DAILY_LIMITS.translate_ai} (${translateQuota.currentCycleNounThai})`
+                : `เชื่อม BYOK (ฟรี ${BYOK_DAILY_LIMITS.translate_ai}/${translateQuota.perCycleUnitThai})`}
             </span>
           </button>
 
@@ -187,12 +194,13 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
         {STUDIO_MODES.map((m) => {
           const Icon = m.icon;
           const active = mode === m.id;
+          const isPolishLocked = m.id === 'polish' && !hasFullPageAccess;
           return (
             <button
               key={m.id}
               type="button"
               onClick={() => setMode(m.id)}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 active
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50/60'
@@ -201,6 +209,12 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
               <Icon size={15} />
               <span className="hidden md:inline">{m.label}</span>
               <span className="md:hidden">{m.shortLabel}</span>
+              {isPolishLocked && (
+                <Lock
+                  size={12}
+                  className={`shrink-0 ${active ? 'text-amber-300' : 'text-amber-600'}`}
+                />
+              )}
             </button>
           );
         })}
@@ -233,14 +247,55 @@ export const TranslatorArea: React.FC<TranslatorAreaProps> = ({
       )}
 
       {mode === 'polish' && (
-        <NativePolishPanel
-          initialText={polishDraft.text}
-          initialLang={polishDraft.lang}
-          hasByok={hasByok}
-          onOpenByok={onOpenByok}
-          onNotify={showToast}
-          onSavedListChanged={handleRefreshSaved}
-        />
+        hasFullPageAccess ? (
+          <NativePolishPanel
+            initialText={polishDraft.text}
+            initialLang={polishDraft.lang}
+            hasByok={hasByok}
+            onOpenByok={onOpenByok}
+            onNotify={showToast}
+            onSavedListChanged={handleRefreshSaved}
+          />
+        ) : (
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-8 sm:p-10 text-center max-w-2xl mx-auto my-2 flex flex-col items-center">
+            <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-3xl flex items-center justify-center mb-4 shadow-inner">
+              <Lock size={30} />
+            </div>
+            <h2 className="text-xl sm:text-2xl font-black text-slate-900 mb-2">
+              โหมดเกลาประโยคเจ้าของภาษา (Native Polish) เปิดให้เฉพาะสมาชิก
+            </h2>
+            <p className="text-sm text-slate-600 max-w-md mb-6 leading-relaxed">
+              ให้ AI ช่วยตรวจแก้ไวยากรณ์ เกลาสำนวนให้เป็นธรรมชาติเหมือนเจ้าของภาษา พร้อมคำอธิบายจุดที่แก้และตัวเลือกโทนภาษา อัปเกรดแพ็กเกจรายเดือน/รายปี (เริ่มต้น 69 บาท) หรือปลดล็อกทุกหน้าตลอดชีพ (1,390 บาท) — โดย Free Plan ยังคงใช้โหมดแปลข้อความและแปลรูปภาพได้ตามปกติ
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {onOpenSubscription && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSubscription('tiers')}
+                    className="px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-extrabold rounded-2xl shadow-md hover:shadow-lg transition-all flex items-center gap-2 hover:scale-[1.02] cursor-pointer text-sm"
+                  >
+                    <Crown size={17} /> ดูแพ็กเกจรายเดือน / รายปี
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSubscription('lifetime')}
+                    className="px-5 py-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded-2xl shadow-xs transition-all flex items-center gap-2 cursor-pointer text-sm"
+                  >
+                    <Sparkles size={16} /> ดูแพ็กเกจตลอดชีพ
+                  </button>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMode('text')}
+              className="mt-5 text-xs font-semibold text-slate-500 hover:text-indigo-600 transition-colors cursor-pointer"
+            >
+              ← กลับไปโหมดแปลข้อความ
+            </button>
+          </div>
+        )
       )}
 
       {/* History & Saved Phrasebook Drawer */}

@@ -1,5 +1,5 @@
 import { db, auth } from '../firebase';
-import { doc, getDoc, setDoc, getDocs, collection, query, orderBy, limit } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, getDocs, collection, query, orderBy, limit } from 'firebase/firestore';
 
 function getUserStorageKey(baseKey: string): string {
   const user = auth.currentUser;
@@ -209,8 +209,24 @@ export async function loadFlashcardWordStates(): Promise<{ mastered: Record<stri
 }
 
 // -------------------------------------------------------------
-// 3. MOCK TEST RESULTS & AI FEEDBACK HISTORY
+// 3. MOCK TEST RESULTS & AI WRITING EVALUATIONS HISTORY
 // -------------------------------------------------------------
+export interface WritingEvaluationItem {
+  itemLabel: string;
+  questionNumber?: string;
+  promptHint?: string;
+  studentAnswer: string;
+  score?: number;
+  maxScore?: number;
+  aiFeedback: string;
+}
+
+export interface MockTestPartScores {
+  listening?: { score: number; max: number };
+  reading?: { score: number; max: number };
+  writing?: { score: number; max: number };
+}
+
 export interface MockTestResultRecord {
   id?: string;
   examId: string;
@@ -221,11 +237,71 @@ export interface MockTestResultRecord {
   score: number;
   maxScore: number;
   isPass: boolean;
+  partScores?: MockTestPartScores;
+  hasAiWriting?: boolean;
+  writingEvaluations?: WritingEvaluationItem[];
   aiFeedback?: string;
   strengths?: string[];
   weaknesses?: string[];
   resultsBreakdown?: any[];
   createdAt: number;
+}
+
+function notifyMockResultsUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('mock_results_updated'));
+  }
+}
+
+/**
+ * Checks whether a mock exam result contains AI-graded writing evaluations
+ * (supports both new structured writingEvaluations and legacy saved records).
+ */
+export function hasRecordAiWriting(rec: MockTestResultRecord): boolean {
+  if (rec.hasAiWriting === true) return true;
+  if (Array.isArray(rec.writingEvaluations) && rec.writingEvaluations.length > 0) return true;
+
+  const levelUpper = (rec.level || '').toUpperCase();
+  const partUpper = (rec.part || '').toUpperCase();
+  if (levelUpper === 'IELTS' && partUpper === 'WRITING' && Boolean(rec.aiFeedback?.trim())) {
+    return true;
+  }
+
+  if (levelUpper.startsWith('HSK') && Array.isArray(rec.resultsBreakdown)) {
+    return rec.resultsBreakdown.some((item: any) => {
+      const fb = String(item?.explanationThai || '').trim();
+      return fb.length > 0 && fb !== 'ไม่ได้ตอบคำถามข้อนี้';
+    });
+  }
+
+  return false;
+}
+
+/**
+ * Extracts structured AI writing evaluation items from either the new writingEvaluations field
+ * or legacy HSK / IELTS saved records.
+ */
+export function extractWritingEvaluations(rec: MockTestResultRecord): WritingEvaluationItem[] {
+  if (Array.isArray(rec.writingEvaluations) && rec.writingEvaluations.length > 0) {
+    return rec.writingEvaluations;
+  }
+
+  const levelUpper = (rec.level || '').toUpperCase();
+  if (levelUpper.startsWith('HSK') && Array.isArray(rec.resultsBreakdown)) {
+    return rec.resultsBreakdown
+      .filter((item: any) => {
+        const fb = String(item?.explanationThai || '').trim();
+        return fb.length > 0 && fb !== 'ไม่ได้ตอบคำถามข้อนี้';
+      })
+      .map((item: any) => ({
+        itemLabel: `ข้อ ${item.questionNumber || '-'} (พาร์ทเขียน AI)`,
+        questionNumber: String(item.questionNumber || ''),
+        studentAnswer: String(item.userAnswer || '').trim(),
+        aiFeedback: String(item.explanationThai || '').trim(),
+      }));
+  }
+
+  return [];
 }
 
 export async function saveMockTestResult(record: MockTestResultRecord) {
@@ -237,7 +313,7 @@ export async function saveMockTestResult(record: MockTestResultRecord) {
   try {
     const existing = JSON.parse(localStorage.getItem(keyHistory) || '[]');
     existing.unshift(cleanRecord);
-    localStorage.setItem(keyHistory, JSON.stringify(existing.slice(0, 30)));
+    localStorage.setItem(keyHistory, JSON.stringify(existing.slice(0, 50)));
   } catch (e) {}
 
   const user = auth.currentUser;
@@ -251,7 +327,30 @@ export async function saveMockTestResult(record: MockTestResultRecord) {
       }
     }
   }
+  notifyMockResultsUpdated();
   return id;
+}
+
+export async function deleteMockTestResult(id: string): Promise<void> {
+  if (!id) return;
+  const keyHistory = getUserStorageKey('mock_test_results_history');
+  try {
+    const existing: MockTestResultRecord[] = JSON.parse(localStorage.getItem(keyHistory) || '[]');
+    const next = existing.filter((r) => r.id !== id);
+    localStorage.setItem(keyHistory, JSON.stringify(next));
+  } catch (e) {}
+
+  const user = auth.currentUser;
+  if (user && db) {
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'mock_results', id));
+    } catch (e: any) {
+      if (e?.code !== 'unavailable' && !e?.message?.includes('offline')) {
+        console.error('Error deleting mock test result from Firestore:', e);
+      }
+    }
+  }
+  notifyMockResultsUpdated();
 }
 
 export async function loadMockTestResultsHistory(): Promise<MockTestResultRecord[]> {
@@ -261,11 +360,14 @@ export async function loadMockTestResultsHistory(): Promise<MockTestResultRecord
       const q = query(
         collection(db, 'users', user.uid, 'mock_results'),
         orderBy('createdAt', 'desc'),
-        limit(30)
+        limit(50)
       );
       const snap = await getDocs(q);
       const list: MockTestResultRecord[] = [];
-      snap.forEach(doc => list.push(doc.data() as MockTestResultRecord));
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as MockTestResultRecord;
+        list.push({ ...data, id: data.id || docSnap.id });
+      });
       return list;
     } catch (e: any) {
       if (e?.code !== 'unavailable' && !e?.message?.includes('offline')) {

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Gamepad2, Sparkles, Zap, ShieldAlert, CloudRain, KeyRound, Bomb, Trophy, Sliders, Play, Crosshair, ArrowLeft, Layers, Clock, ChevronRight } from 'lucide-react';
+import { Gamepad2, Sparkles, Zap, ShieldAlert, CloudRain, KeyRound, Bomb, Trophy, Sliders, Play, Crosshair, ArrowLeft, Layers, Clock, ChevronRight, Users } from 'lucide-react';
 import { allCNVocab, allENVocab, VocabWord } from '../data/vocabData';
 import { calculateGameStages, GameStage } from '../utils/stageUtils';
 import MatchMasterGame from './games/MatchMasterGame';
@@ -8,6 +8,7 @@ import WordRainGame from './games/WordRainGame';
 import WordScrambleGame from './games/WordScrambleGame';
 import AudioBombGame from './games/AudioBombGame';
 import LaserCannonGame from './games/LaserCannonGame';
+import VocabMultiplayerArena from './games/VocabMultiplayerArena';
 import { loadGameStageStars, saveGameStageStars, StageStarRecord } from '../services/userPersistence';
 import { auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -15,15 +16,26 @@ import { emitTutorialContext } from '../utils/tutorialContext';
 
 interface VocabGamesAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
+  initialRoomCode?: string | null;
+  onConsumedInitialRoom?: () => void;
 }
 
 type GameId = 'NONE' | 'MATCH' | 'WALL' | 'RAIN' | 'SCRAMBLE' | 'BOMB' | 'CANNON';
 
-export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
+export default function VocabGamesArea({ activeLang, initialRoomCode, onConsumedInitialRoom }: VocabGamesAreaProps) {
+  const [playMode, setPlayMode] = useState<'solo' | 'multiplayer'>(initialRoomCode ? 'multiplayer' : 'solo');
   const [activeGame, setActiveGame] = useState<GameId>('NONE');
   const [selectedSubLevel, setSelectedSubLevel] = useState<string>('A1');
   const [selectedStage, setSelectedStage] = useState<GameStage | null>(null);
   const [gameStars, setGameStars] = useState<Record<string, StageStarRecord>>({});
+
+  useEffect(() => {
+    if (initialRoomCode) {
+      setPlayMode('multiplayer');
+      setActiveGame('NONE');
+      setSelectedStage(null);
+    }
+  }, [initialRoomCode]);
 
   useEffect(() => {
     let isMounted = true;
@@ -277,13 +289,42 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
           </div>
         </div>
 
-        <div className="text-xs text-slate-400 bg-slate-800/80 px-4 py-2 rounded-2xl border border-slate-700 flex items-center gap-2">
-          <Sparkles size={16} className="text-amber-400" />
-          <span>เลือกระดับและเข้าสู่ด่านในเกมที่ต้องการได้เลย!</span>
+        <div className="flex items-center gap-1.5 bg-slate-800/90 p-1.5 rounded-2xl border border-slate-700 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => setPlayMode('solo')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all whitespace-nowrap ${
+              playMode === 'solo'
+                ? 'bg-amber-500 text-slate-950 shadow-md'
+                : 'text-slate-300 hover:bg-slate-700/70'
+            }`}
+          >
+            <Gamepad2 size={15} />
+            <span>เล่นคนเดียว (6 เกม)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPlayMode('multiplayer')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all whitespace-nowrap ${
+              playMode === 'multiplayer'
+                ? 'bg-amber-500 text-slate-950 shadow-md'
+                : 'text-slate-300 hover:bg-slate-700/70'
+            }`}
+          >
+            <Users size={15} />
+            <span>เล่นกับเพื่อน (Multiplayer)</span>
+          </button>
         </div>
       </div>
 
-      {/* 6 MINI-GAMES GRID */}
+      {playMode === 'multiplayer' ? (
+        <VocabMultiplayerArena
+          activeLang={activeLang}
+          initialRoomCode={initialRoomCode}
+          onConsumedInitialRoom={onConsumedInitialRoom}
+        />
+      ) : (
+      /* 6 MINI-GAMES GRID */
       <div className="py-8">
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-lg font-bold text-slate-200 flex items-center gap-2">
@@ -432,6 +473,7 @@ export default function VocabGamesArea({ activeLang }: VocabGamesAreaProps) {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

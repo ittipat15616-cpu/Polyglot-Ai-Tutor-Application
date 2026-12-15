@@ -54,6 +54,7 @@ Provide the result strictly in this JSON format (no markdown tags):
     err.byokInvalidKey = Boolean(data.byokInvalidKey);
     err.authRequired = Boolean(data.authRequired || (res.status === 401 && !data.byokInvalidKey));
     err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || res.status === 429);
+    err.serviceUnavailable = Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504);
     throw err;
   }
   return data;
@@ -97,6 +98,7 @@ export async function gradeSpeaking(
     err.byokInvalidKey = Boolean(data.byokInvalidKey);
     err.authRequired = Boolean(data.authRequired || (res.status === 401 && !data.byokInvalidKey));
     err.byokQuotaExhausted = Boolean(data.byokQuotaExhausted || res.status === 429);
+    err.serviceUnavailable = Boolean(data.serviceUnavailable || data.timedOut || res.status === 503 || res.status === 504);
     throw err;
   }
   return data;

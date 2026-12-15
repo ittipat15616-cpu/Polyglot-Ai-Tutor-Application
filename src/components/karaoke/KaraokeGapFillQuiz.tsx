@@ -19,11 +19,17 @@ interface QuizQuestion {
 
 function buildGapFillQuestions(lines: KaraokeLine[], language: KaraokeLanguage): QuizQuestion[] {
   const isChinese = language === 'zh';
+  const isJapanese = language === 'ja';
   const candidatePool: Array<{ line: KaraokeLine; word: string }> = [];
   const usedWords = new Set<string>();
 
+  const stopWords = new Set([
+    'that', 'this', 'with', 'from', 'have', 'they', 'them', 'when', 'what', 'your',
+    'will', 'just', 'been', 'were', 'there', 'their', 'about', 'into', 'like', 'know',
+  ]);
+
   for (const line of lines) {
-    if (!line.text || line.text.trim().length < 6) continue;
+    if (!line.text || line.text.trim().length < 5) continue;
     if (isChinese) {
       const hanMatches: string[] = Array.from(line.text.match(/[\u4E00-\u9FFF]{2,3}/g) ?? []);
       const pick = hanMatches.find((w) => w.length === 2 && !usedWords.has(w)) || hanMatches[0];
@@ -31,13 +37,20 @@ function buildGapFillQuestions(lines: KaraokeLine[], language: KaraokeLanguage):
         usedWords.add(pick);
         candidatePool.push({ line, word: pick });
       }
+    } else if (isJapanese) {
+      const jpMatches: string[] = Array.from(
+        line.text.match(/([\u4E00-\u9FFF]{2,4}|[\u30A0-\u30FFー]{2,6}|[\u3040-\u309F]{3,5})/g) ?? []
+      );
+      const pick = jpMatches.find((w) => !usedWords.has(w));
+      if (pick) {
+        usedWords.add(pick);
+        candidatePool.push({ line, word: pick });
+      }
     } else {
-      const words: string[] = Array.from(line.text.match(/[A-Za-z]{4,}/g) ?? []);
-      const stopWords = new Set([
-        'that', 'this', 'with', 'from', 'have', 'they', 'them', 'when', 'what', 'your',
-        'will', 'just', 'been', 'were', 'there', 'their', 'about', 'into', 'like', 'know',
-      ]);
-      const pick = words.find((w) => !stopWords.has(w.toLowerCase()) && !usedWords.has(w.toLowerCase()));
+      const words: string[] = Array.from(line.text.match(/[\p{L}\p{M}]{3,}/gu) ?? []);
+      const pick =
+        words.find((w) => w.length >= 4 && !stopWords.has(w.toLowerCase()) && !usedWords.has(w.toLowerCase())) ||
+        words.find((w) => !stopWords.has(w.toLowerCase()) && !usedWords.has(w.toLowerCase()));
       if (pick) {
         usedWords.add(pick.toLowerCase());
         candidatePool.push({ line, word: pick });
@@ -58,6 +71,10 @@ function buildGapFillQuestions(lines: KaraokeLine[], language: KaraokeLanguage):
   const allDistractors = candidatePool.map((c) => c.word);
   const fallbackDistractors = isChinese
     ? ['梦想', '幸福', '回忆', '未来', '温柔', '勇敢', '时间', '世界']
+    : isJapanese
+    ? ['こころ', 'みらい', 'せかい', 'ひかり', 'ゆめ', 'そら', 'きもち', 'あした']
+    : language === 'ko'
+    ? ['사랑해', '기억해', '마음속', '영원히', '세상에', '오늘도', '별빛이', '꿈처럼']
     : ['forever', 'tonight', 'memory', 'believe', 'heart', 'shadow', 'moment', 'dream'];
 
   return picked.map((item, idx) => {
