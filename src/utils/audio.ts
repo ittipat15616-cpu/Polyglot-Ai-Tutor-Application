@@ -70,7 +70,7 @@ export const playThaiTTS = async (text: string, onEnd?: () => void): Promise<HTM
   // Check client-side memory cache first for instant playback
   if (clientAudioCache.has(cleanText)) {
     const audioData = clientAudioCache.get(cleanText)!;
-    return playAudioData(audioData, requestId, onEnd, cleanText);
+    return playAudioData(audioData, requestId, onEnd, cleanText, 'TH');
   }
 
   if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
@@ -101,7 +101,7 @@ export const playThaiTTS = async (text: string, onEnd?: () => void): Promise<HTM
     if (data.audio) {
       markServerTtsSuccess();
       clientAudioCache.set(cleanText, data.audio);
-      return playAudioData(data.audio, requestId, onEnd, cleanText);
+      return playAudioData(data.audio, requestId, onEnd, cleanText, 'TH');
     } else {
       throw new Error('No audio returned from server');
     }
@@ -120,41 +120,74 @@ const playAudioData = (
   base64Audio: string,
   requestId: number,
   onEnd?: () => void,
-  spokenText?: string
+  spokenText?: string,
+  fallbackLang?: string,
+  fallbackRate?: number
 ): HTMLAudioElement | null => {
+  if (requestId !== activeTtsRequestId) {
+    return null;
+  }
   try {
     const audio = new Audio(`data:audio/mp3;base64,${base64Audio}`);
     currentAudio = audio;
     const speechId = spokenText ? emitAppTtsStart(spokenText) : '';
     currentSpeechEventId = speechId;
+    let finished = false;
 
-    const finishSpeech = () => {
+    const cleanupSpeechEvent = () => {
       if (speechId) {
         emitAppTtsEnd(speechId);
         if (currentSpeechEventId === speechId) {
           currentSpeechEventId = '';
         }
       }
+    };
+
+    const finishSpeech = () => {
+      if (finished) return;
+      finished = true;
+      cleanupSpeechEvent();
       if (requestId === activeTtsRequestId && onEnd) {
         onEnd();
       }
     };
 
+    const handlePlaybackFailure = (reason: unknown) => {
+      if (finished) return;
+      finished = true;
+      cleanupSpeechEvent();
+      if (currentAudio === audio) {
+        currentAudio = null;
+      }
+      if (requestId !== activeTtsRequestId) {
+        return;
+      }
+      console.warn('[Audio] Playback failed, falling back to browser TTS:', reason);
+      if (spokenText && fallbackLang) {
+        playLocalFallbackTTS(spokenText, fallbackLang, onEnd, fallbackRate);
+      } else if (onEnd) {
+        onEnd();
+      }
+    };
+
     audio.onended = finishSpeech;
-    audio.onerror = finishSpeech;
+    audio.onerror = () => handlePlaybackFailure('audio element error');
 
     const playPromise = audio.play();
     if (playPromise !== undefined) {
       playPromise.catch((e) => {
-        console.warn('[Audio] Autoplay error:', e);
-        finishSpeech();
+        handlePlaybackFailure(e);
       });
     }
     return audio;
   } catch (e) {
     console.warn('[Audio] Playback failed:', e);
-    if (requestId === activeTtsRequestId && onEnd) {
-      onEnd();
+    if (requestId === activeTtsRequestId) {
+      if (spokenText && fallbackLang) {
+        playLocalFallbackTTS(spokenText, fallbackLang, onEnd, fallbackRate);
+      } else if (onEnd) {
+        onEnd();
+      }
     }
     return null;
   }
@@ -170,11 +203,10 @@ export const playTTS = async (
     return playThaiTTS(text, onEnd);
   }
 
-  // Invalidate any previous in-flight requests
-  const requestId = ++activeTtsRequestId;
-
-  // Cancel any currently playing TTS
+  // Cancel any currently playing TTS FIRST, then allocate the new requestId
+  // (stopThaiTTS increments activeTtsRequestId to invalidate prior in-flight calls)
   stopThaiTTS();
+  const requestId = ++activeTtsRequestId;
 
   const cleanText = text.trim();
   if (!cleanText) {
@@ -184,7 +216,7 @@ export const playTTS = async (
 
   const cacheKey = `${lang}:${cleanText}`;
   if (clientAudioCache.has(cacheKey)) {
-    return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
+    return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText, lang);
   }
 
   if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
@@ -214,7 +246,7 @@ export const playTTS = async (
     if (data.audio) {
       markServerTtsSuccess();
       clientAudioCache.set(cacheKey, data.audio);
-      return playAudioData(data.audio, requestId, onEnd, cleanText);
+      return playAudioData(data.audio, requestId, onEnd, cleanText, lang);
     } else {
       throw new Error('No audio data received');
     }
@@ -248,13 +280,14 @@ export const playTranslatorTTS = async (
   }
 
   const rate = slow ? '-25%' : '+0%';
+  const fallbackRate = slow ? 0.75 : 1.0;
   const cacheKey = `${lang}:${rate}:${cleanText}`;
   if (clientAudioCache.has(cacheKey)) {
-    return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText);
+    return playAudioData(clientAudioCache.get(cacheKey)!, requestId, onEnd, cleanText, lang, fallbackRate);
   }
 
   if (!isUserSignedIn() || isServerTtsCircuitOpen()) {
-    playLocalFallbackTTS(cleanText, lang, onEnd, slow ? 0.75 : 1.0);
+    playLocalFallbackTTS(cleanText, lang, onEnd, fallbackRate);
     return null;
   }
 
@@ -281,14 +314,14 @@ export const playTranslatorTTS = async (
     if (data.audio) {
       markServerTtsSuccess();
       clientAudioCache.set(cacheKey, data.audio);
-      return playAudioData(data.audio, requestId, onEnd, cleanText);
+      return playAudioData(data.audio, requestId, onEnd, cleanText, lang, fallbackRate);
     }
     throw new Error('No audio data received');
   } catch (err: any) {
     markServerTtsFailure(err?.message || `TranslatorTTS(${lang}) failed`);
     console.warn('[TranslatorTTS] API failed, using local fallback:', err);
     if (requestId === activeTtsRequestId) {
-      playLocalFallbackTTS(cleanText, lang, onEnd, slow ? 0.75 : 1.0);
+      playLocalFallbackTTS(cleanText, lang, onEnd, fallbackRate);
     }
   }
   return null;

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Music,
   Search,
   Heart,
@@ -46,6 +47,7 @@ import {
 import {
   buildFreeLocalSong,
   deleteCommunityKaraokeSong,
+  deleteKaraokeHistoryItem,
   loadCommunityKaraokeSongs,
   loadKaraokeCacheManifest,
   loadKaraokeFavorites,
@@ -77,6 +79,7 @@ import KaraokePartyLobby from './KaraokePartyLobby';
 import { useKaraokePartyRoom } from './useKaraokePartyRoom';
 import { emitTutorialContext } from '../../utils/tutorialContext';
 import {
+  analyzeKaraokeSongTranslationStatus,
   getKaraokeLanguageMeta,
   isMainKaraokeLanguage,
   parsePastedLyricsToLines,
@@ -86,6 +89,8 @@ interface KaraokeAreaProps {
   activeLang: 'EN' | 'CN' | 'TH';
   initialRoomCode?: string | null;
   onConsumedInitialRoom?: () => void;
+  hasFullPageAccess?: boolean;
+  onOpenSubscription?: (tab?: 'tiers' | 'lifetime') => void;
 }
 
 type LobbyTab = 'curated' | 'community' | 'youtube' | 'party' | 'personal' | 'favorites' | 'history';
@@ -110,6 +115,8 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
   activeLang,
   initialRoomCode,
   onConsumedInitialRoom,
+  hasFullPageAccess = true,
+  onOpenSubscription,
 }) => {
   const currentLang: KaraokeLanguage = activeLang === 'CN' ? 'zh' : 'en';
   const isChineseMode = currentLang === 'zh';
@@ -119,7 +126,9 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
   const isOtherHub = hubMode === 'other';
   const [selectedOtherLangTab, setSelectedOtherLangTab] = useState<string>('all');
 
-  const [lobbyTab, setLobbyTab] = useState<LobbyTab>(initialRoomCode ? 'party' : 'curated');
+  const [lobbyTab, setLobbyTab] = useState<LobbyTab>(
+    initialRoomCode ? 'party' : hasFullPageAccess ? 'curated' : 'community'
+  );
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | KaraokeDifficulty>('all');
   const [moodFilter, setMoodFilter] = useState<'all' | KaraokeMood>('all');
   const [cacheFilter, setCacheFilter] = useState<'all' | KaraokeCacheStatus>('all');
@@ -140,8 +149,9 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
   const [favorites, setFavorites] = useState<KaraokeFavorite[]>([]);
   const [history, setHistory] = useState<KaraokeHistoryItem[]>([]);
 
-  // Active Studio Song
+  // Active Studio Song + authoritative Community base song for AI-only fill-missing diff
   const [activeSong, setActiveSong] = useState<KaraokeSongData | null>(null);
+  const [activeCommunityBaseSong, setActiveCommunityBaseSong] = useState<KaraokeSongData | undefined>(undefined);
 
   // Co-op Karaoke Party Room Controller (persists cleanly across song switches)
   const party = useKaraokePartyRoom(isChineseMode ? 'CN' : 'EN', (syncedSong) => {
@@ -201,8 +211,8 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
     setDifficultyFilter('all');
     setMoodFilter('all');
     setCacheFilter('all');
-    setLobbyTab('curated');
-  }, [currentLang]);
+    setLobbyTab(hasFullPageAccess ? 'curated' : 'community');
+  }, [currentLang, hasFullPageAccess]);
 
   // Switch default tab cleanly when entering/leaving Other Languages Hub
   const toggleHubMode = (next: HubMode) => {
@@ -212,7 +222,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
     setYtError(null);
     setLoadError(null);
     setSelectedOtherLangTab('all');
-    setLobbyTab(next === 'other' ? 'community' : 'curated');
+    setLobbyTab(next === 'other' || !hasFullPageAccess ? 'community' : 'curated');
   };
 
   useEffect(() => {
@@ -233,7 +243,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
         setCacheManifest((prev) => {
           const next = { ...prev };
           items.forEach((s) => {
-            if (!next[s.songKey]) {
+            if (!next[s.songKey] && s.hasTranslation) {
               next[s.songKey] = {
                 status: 'complete',
                 translatedLines: s.lineCount || 1,
@@ -259,7 +269,37 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
     refreshCommunitySongs();
     loadKaraokeFavorites().then(setFavorites);
     loadKaraokeHistory().then(setHistory);
-    loadPersonalKaraokeSongs().then(setPersonalOverrides);
+    loadPersonalKaraokeSongs().then((overrides) => {
+      setPersonalOverrides(overrides);
+      // Merge user's saved translated overrides into live manifest so lobby badges reflect real-time progress
+      setCacheManifest((prev) => {
+        const next = { ...prev };
+        for (const ov of overrides) {
+          if (!ov?.songKey || !Array.isArray(ov.lines) || ov.lines.length === 0) continue;
+          const analysis = analyzeKaraokeSongTranslationStatus({
+            lines: ov.lines,
+            language: ov.language,
+          });
+          if (analysis.meaningfulLineCount === 0 || analysis.translatedCount === 0) continue;
+          const isComplete =
+            analysis.missingTranslationIndices.length === 0 &&
+            analysis.translatedCount >= analysis.meaningfulLineCount;
+          const existing = next[ov.songKey];
+          if (
+            !existing ||
+            analysis.translatedCount > existing.translatedLines ||
+            (isComplete && existing.status !== 'complete')
+          ) {
+            next[ov.songKey] = {
+              status: isComplete ? 'complete' : 'partial',
+              translatedLines: analysis.translatedCount,
+              totalLines: analysis.meaningfulLineCount,
+            };
+          }
+        }
+        return next;
+      });
+    });
 
     window.addEventListener('byok_key_updated', refreshQuota);
     window.addEventListener('byok_quota_updated', refreshQuota);
@@ -270,12 +310,25 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
   }, []);
 
   const [isAdminUser, setIsAdminUser] = useState<boolean>(() => isAdminEmail(auth.currentUser?.email));
+  const [currentUserUid, setCurrentUserUid] = useState<string>(() => auth.currentUser?.uid || '');
+  const [pendingDeleteSong, setPendingDeleteSong] = useState<CommunityKaraokeSong | null>(null);
+  const [isDeletingCommunitySong, setIsDeletingCommunitySong] = useState(false);
+  const [deleteCommunitySongError, setDeleteCommunitySongError] = useState<string | null>(null);
+  const [pendingDeleteHistoryItem, setPendingDeleteHistoryItem] = useState<KaraokeHistoryItem | null>(null);
+  const [isDeletingHistoryItem, setIsDeletingHistoryItem] = useState(false);
 
   useEffect(() => {
-    const syncAdminFlag = () => setIsAdminUser(isAdminEmail(auth.currentUser?.email));
+    const syncAdminFlag = () => {
+      setIsAdminUser(isAdminEmail(auth.currentUser?.email));
+      setCurrentUserUid(auth.currentUser?.uid || '');
+    };
     syncAdminFlag();
+    const unsubAuth = auth.onAuthStateChanged(() => syncAdminFlag());
     window.addEventListener('subscription_updated', syncAdminFlag);
-    return () => window.removeEventListener('subscription_updated', syncAdminFlag);
+    return () => {
+      unsubAuth();
+      window.removeEventListener('subscription_updated', syncAdminFlag);
+    };
   }, []);
 
   const favoriteKeySet = useMemo(() => new Set(favorites.map((f) => f.songKey)), [favorites]);
@@ -402,10 +455,30 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
     [history, currentLang, isOtherHub]
   );
 
-  const handleRemoveCommunitySong = async (songKey: string) => {
-    const ok = await deleteCommunityKaraokeSong(songKey);
+  const handleConfirmDeleteCommunitySong = async () => {
+    if (!pendingDeleteSong || isDeletingCommunitySong) return;
+    setIsDeletingCommunitySong(true);
+    setDeleteCommunitySongError(null);
+    const ok = await deleteCommunityKaraokeSong(pendingDeleteSong.songKey);
+    setIsDeletingCommunitySong(false);
     if (ok) {
-      setCommunitySongs((prev) => prev.filter((s) => s.songKey !== songKey));
+      const removedKey = pendingDeleteSong.songKey;
+      setCommunitySongs((prev) => prev.filter((s) => s.songKey !== removedKey));
+      setPendingDeleteSong(null);
+    } else {
+      setDeleteCommunitySongError('ไม่สามารถลบเพลงนี้ได้ (ลบได้เฉพาะเจ้าของระบบ แอดมิน หรือผู้ที่นำเข้าเพลงนี้)');
+    }
+  };
+
+  const handleConfirmDeleteHistoryItem = async () => {
+    if (!pendingDeleteHistoryItem || isDeletingHistoryItem) return;
+    setIsDeletingHistoryItem(true);
+    const removedKey = pendingDeleteHistoryItem.songKey;
+    const ok = await deleteKaraokeHistoryItem(removedKey);
+    setIsDeletingHistoryItem(false);
+    if (ok) {
+      setHistory((prev) => prev.filter((x) => x.songKey !== removedKey));
+      setPendingDeleteHistoryItem(null);
     }
   };
 
@@ -420,6 +493,10 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
   // Search YouTube directly or resolve pasted YouTube URL
   const handleYouTubeSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!hasFullPageAccess) {
+      setLobbyTab('youtube');
+      return;
+    }
     const q = searchInput.trim();
     if (!q) return;
 
@@ -631,6 +708,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
 
       if (res.cached && res.song) {
         setCachedKeys((prev) => new Set(prev).add(res.song!.songKey));
+        setActiveCommunityBaseSong(res.communityBaseSong || null);
         openSongInStudio(res.song);
         setLoadingStage(null);
         return;
@@ -666,6 +744,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
         if (!res.song.isPrivateSong) {
           setCachedKeys((prev) => new Set(prev).add(res.song!.songKey));
         }
+        setActiveCommunityBaseSong(res.communityBaseSong);
         openSongInStudio(res.song);
         setLoadingStage(null);
         return;
@@ -818,6 +897,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
     return (
       <KaraokeStudio
         song={activeSong}
+        communityBaseSong={activeCommunityBaseSong}
         isFavorite={favoriteKeySet.has(activeSong.songKey)}
         isInCommunity={isAlreadyCommunitySong}
         byokNotice={studioByokNotice}
@@ -857,10 +937,45 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
           setByokQuota(getByokQuotaStatus('karaoke_translate'));
           loadKaraokeHistory().then(setHistory);
           loadPersonalKaraokeSongs().then(setPersonalOverrides);
+          loadKaraokeCacheManifest().then(({ keys, manifest }) => {
+            setCachedKeys((prev) => new Set([...prev, ...keys]));
+            setCacheManifest((prev) => {
+              const next = { ...prev };
+              for (const [k, entry] of Object.entries(manifest)) {
+                const cur = next[k];
+                if (
+                  !cur ||
+                  entry.translatedLines > cur.translatedLines ||
+                  (entry.status === 'complete' && cur.status !== 'complete')
+                ) {
+                  next[k] = entry;
+                }
+              }
+              return next;
+            });
+          });
           refreshCommunitySongs().catch(() => {});
         }}
         onSongUpdated={(updated) => {
           openSongInStudio(updated, true);
+          // Real-time update of translation completion badge on lobby cards immediately!
+          const liveAnalysis = analyzeKaraokeSongTranslationStatus({
+            lines: updated.lines,
+            language: updated.language,
+          });
+          if (liveAnalysis.meaningfulLineCount > 0 && liveAnalysis.translatedCount > 0) {
+            const isComplete =
+              liveAnalysis.missingTranslationIndices.length === 0 &&
+              liveAnalysis.translatedCount >= liveAnalysis.meaningfulLineCount;
+            setCacheManifest((prev) => ({
+              ...prev,
+              [updated.songKey]: {
+                status: isComplete ? 'complete' : 'partial',
+                translatedLines: liveAnalysis.translatedCount,
+                totalLines: liveAnalysis.meaningfulLineCount,
+              },
+            }));
+          }
           if (updated.isPublishedToCommunity) {
             setCachedKeys((prev) => new Set(prev).add(updated.songKey));
             refreshCommunitySongs().catch(() => {});
@@ -1109,26 +1224,6 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
             id="tutorial-karaoke-tabs"
             className="inline-flex bg-white p-1 rounded-2xl border border-slate-200 shadow-2xs overflow-x-auto max-w-full"
           >
-            {!isOtherHub && (
-              <button
-                type="button"
-                onClick={() => setLobbyTab('curated')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1.5 ${
-                  lobbyTab === 'curated'
-                    ? isChineseMode
-                      ? 'bg-rose-600 text-white shadow-2xs'
-                      : 'bg-indigo-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Music size={14} />
-                <span>
-                  {isChineseMode
-                    ? `คลังเพลงฮิตจีน (${totalCuratedForLang})`
-                    : `คลังเพลงฮิตอังกฤษ (${totalCuratedForLang})`}
-                </span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setLobbyTab('community')}
@@ -1149,6 +1244,26 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                 )
               </span>
             </button>
+            {!isOtherHub && (
+              <button
+                type="button"
+                onClick={() => setLobbyTab('curated')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                  lobbyTab === 'curated'
+                    ? isChineseMode
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {!hasFullPageAccess ? <Lock size={13} className="opacity-75" /> : <Music size={14} />}
+                <span>
+                  {isChineseMode
+                    ? `คลังเพลงฮิตจีน (${totalCuratedForLang})`
+                    : `คลังเพลงฮิตอังกฤษ (${totalCuratedForLang})`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setLobbyTab('youtube')}
@@ -1156,14 +1271,14 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                 lobbyTab === 'youtube' ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Youtube size={14} />
+              {!hasFullPageAccess ? <Lock size={13} className="opacity-75" /> : <Youtube size={14} />}
               <span>ค้นหา YouTube {ytResults.length > 0 ? `(${ytResults.length})` : ''}</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 setLobbyTab('party');
-                void party.refreshPublicRooms();
+                if (hasFullPageAccess) void party.refreshPublicRooms();
               }}
               className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1.5 ${
                 lobbyTab === 'party'
@@ -1173,7 +1288,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Users size={14} />
+              {!hasFullPageAccess ? <Lock size={13} className="opacity-75" /> : <Users size={14} />}
               <span>
                 ร้องกับเพื่อน
                 {party.room
@@ -1249,8 +1364,45 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
           </div>
         )}
 
+        {/* Member-Only Upgrade Gate for Free Tier on Curated / YouTube Search / Party */}
+        {!hasFullPageAccess && (lobbyTab === 'curated' || lobbyTab === 'youtube' || lobbyTab === 'party') && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 text-center max-w-2xl mx-auto space-y-4 shadow-2xs">
+            <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto">
+              <Lock size={26} />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-extrabold text-slate-900">
+                ส่วนนี้สำหรับสมาชิกแพ็กเกจ — เพลงจากชุมชนเปิดให้ร้องฟรีทุกคน!
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
+                ผู้ใช้แพ็กเกจฟรีสามารถเข้าฝึกและร้องเพลงจาก <strong className="text-emerald-700">เพลงจากชุมชน</strong> (ทั้ง EN / CN และภาษาอื่นๆ) ได้ฟรี 0 เครดิต หากต้องการคลังเพลงฮิต ค้นหาเพลง YouTube ใหม่ หรือห้องร้องกับเพื่อน กรุณาอัปเกรดสมาชิกครับ
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setLobbyTab('community')}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users size={15} />
+                <span>ไปหน้าเพลงจากชุมชน (ฟรี)</span>
+              </button>
+              {onOpenSubscription && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSubscription('tiers')}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles size={15} />
+                  <span>ดูแพ็กเกจสมาชิก</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* CO-OP KARAOKE PARTY TAB */}
-        {lobbyTab === 'party' && (
+        {hasFullPageAccess && lobbyTab === 'party' && (
           <KaraokePartyLobby
             party={party}
             defaultLang={isChineseMode ? 'CN' : 'EN'}
@@ -1259,7 +1411,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
         )}
 
         {/* CURATED 50-SONG LIBRARY TAB (Main Hub Only — never shown in Other Languages Hub) */}
-        {!isOtherHub && lobbyTab === 'curated' && (
+        {hasFullPageAccess && !isOtherHub && lobbyTab === 'curated' && (
           <div className="space-y-4">
             {/* Compact Difficulty & Mood Filter Row */}
             <div
@@ -1551,6 +1703,15 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                   const isZh = item.language === 'zh';
                   const isEn = item.language === 'en';
                   const durLabel = formatDurationBadge(item.durationSec);
+                  const songManifest = cacheManifest[item.songKey];
+                  const commStatus: KaraokeCacheStatus =
+                    songManifest?.status === 'complete'
+                      ? 'complete'
+                      : songManifest?.status === 'partial'
+                      ? 'partial'
+                      : item.hasTranslation
+                      ? 'complete'
+                      : 'uncached';
 
                   return (
                     <div
@@ -1579,10 +1740,23 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                           className="w-full h-full object-cover group-hover:scale-103 transition-transform duration-300"
                           loading="lazy"
                         />
-                        <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs">
-                            <CheckCircle2 size={11} /> ร้องฟรี
-                          </span>
+                        <div className="absolute top-2 left-2 flex items-center gap-1.5 flex-wrap">
+                          {commStatus === 'complete' ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs">
+                              <CheckCircle2 size={11} /> แปลครบแล้ว · ร้องฟรี
+                            </span>
+                          ) : commStatus === 'partial' ? (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs tabular-nums">
+                              <Clock size={11} /> แปลบางส่วน{' '}
+                              {songManifest?.totalLines
+                                ? `${songManifest.translatedLines}/${songManifest.totalLines}`
+                                : ''}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-800/90 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-2xs">
+                              <Sparkles size={11} /> ยังไม่มีคำแปล · ร้องฟรี
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold shadow-2xs ${
                               isZh
@@ -1635,15 +1809,19 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
                             >
                               <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
                             </button>
-                            {isAdminUser && (
+                            {(isAdminUser ||
+                              (currentUserUid &&
+                                item.createdByUid &&
+                                item.createdByUid === currentUserUid)) && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleRemoveCommunitySong(item.songKey);
+                                  setDeleteCommunitySongError(null);
+                                  setPendingDeleteSong(item);
                                 }}
-                                className="p-1.5 rounded-lg text-slate-300 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                title="ลบออกจากคลังชุมชน (Admin)"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="ลบเพลงนี้ออกจากหน้าชุมชน"
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -1725,7 +1903,7 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
         )}
 
         {/* YOUTUBE SEARCH TAB */}
-        {lobbyTab === 'youtube' && (
+        {hasFullPageAccess && lobbyTab === 'youtube' && (
           <div className="space-y-4">
             {ytError && (
               <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -1857,35 +2035,59 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
               <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center space-y-2">
                 <History size={36} className="mx-auto text-slate-300" />
                 <p className="text-sm font-bold text-slate-700">
-                  ยังไม่มีประวัติการร้องเพลง{isChineseMode ? 'ภาษาจีน' : 'ภาษาอังกฤษ'}
+                  ยังไม่มีประวัติการร้องเพลง{isOtherHub ? 'ภาษาอื่นๆ' : isChineseMode ? 'ภาษาจีน' : 'ภาษาอังกฤษ'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  เลือกเพลงจากคลัง {totalCuratedForLang} เพลงฮิต{isChineseMode ? 'จีน' : 'อังกฤษ'}แล้วลองร้องดูได้เลยครับ
+                  {isOtherHub
+                    ? 'เลือกเพลงจากคลังชุมชนหรือนำเข้าจาก YouTube เพื่อเริ่มฝึกได้เลยครับ'
+                    : `เลือกเพลงจากคลัง ${totalCuratedForLang} เพลงฮิต${isChineseMode ? 'จีน' : 'อังกฤษ'}แล้วลองร้องดูได้เลยครับ`}
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredHistory.map((item) => (
-                  <div
-                    key={item.songKey}
-                    onClick={() => openSavedRecord(item)}
-                    className="bg-white rounded-2xl border border-slate-200 hover:border-indigo-300 p-4 cursor-pointer transition-all space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-extrabold text-slate-900 truncate">{item.title}</div>
-                        <div className="text-xs text-slate-500 truncate">{item.artist}</div>
+                {filteredHistory.map((item) => {
+                  const langMeta = getKaraokeLanguageMeta(item.language, item.languageLabel);
+                  return (
+                    <div
+                      key={item.songKey}
+                      onClick={() => openSavedRecord(item)}
+                      className="group bg-white rounded-2xl border border-slate-200 hover:border-indigo-300 p-4 cursor-pointer transition-all space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-extrabold text-slate-900 truncate group-hover:text-indigo-700">
+                            {item.title}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate">
+                            {item.artist}
+                            {isOtherHub ? ` · ${langMeta.labelTh}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteHistoryItem(item);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+                          title="ลบเพลงนี้ออกจากประวัติการร้อง"
+                          aria-label="ลบเพลงนี้ออกจากประวัติการร้อง"
+                        >
+                          <Trash2 size={15} />
+                        </button>
                       </div>
-                      <span className="text-[11px] font-bold text-indigo-600 shrink-0">ร้อง {item.playCount} ครั้ง</span>
+                      <div className="flex items-center justify-between gap-2 pt-1 text-[11px] tabular-nums">
+                        <span className="font-bold text-indigo-600">ร้อง {item.playCount} ครั้ง</span>
+                        {item.bestQuizScore !== undefined && item.bestQuizTotal && (
+                          <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                            <Trophy size={11} />
+                            <span>Quiz สูงสุด: {item.bestQuizScore}/{item.bestQuizTotal}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    {item.bestQuizScore !== undefined && item.bestQuizTotal && (
-                      <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                        <Trophy size={11} />
-                        <span>Quiz สูงสุด: {item.bestQuizScore}/{item.bestQuizTotal}</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1957,6 +2159,119 @@ export const KaraokeArea: React.FC<KaraokeAreaProps> = ({
             : undefined
         }
       />
+
+      {/* 2-Step Community Song Delete Confirmation Modal */}
+      {pendingDeleteSong && (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isDeletingCommunitySong) {
+              setPendingDeleteSong(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle size={20} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  ลบคลิปนี้ออกจากหน้าชุมชน?
+                </h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  เพลง <strong className="text-slate-800">{pendingDeleteSong.title}</strong> ({pendingDeleteSong.artist || 'YouTube'}) จะถูกนำออกจากรายการคลังชุมชนทันที
+                </p>
+              </div>
+            </div>
+
+            {deleteCommunitySongError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700">
+                {deleteCommunitySongError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingCommunitySong}
+                onClick={() => setPendingDeleteSong(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                ย้อนกลับ
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingCommunitySong}
+                onClick={() => void handleConfirmDeleteCommunitySong()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingCommunitySong ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Trash2 size={14} />
+                )}
+                <span>ลบคลิปนี้</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Step History Item Delete Confirmation Modal (preserves translations & sync!) */}
+      {pendingDeleteHistoryItem && (
+        <div
+          className="fixed inset-0 z-[100] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !isDeletingHistoryItem) {
+              setPendingDeleteHistoryItem(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 size={18} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  ลบเพลงนี้ออกจากประวัติการร้อง?
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  เพลง <strong className="text-slate-900">{pendingDeleteHistoryItem.title}</strong> จะถูกลบออกจากรายการประวัติของบัญชีคุณเท่านั้น
+                </p>
+                <p className="text-[11px] text-emerald-700 mt-2 leading-relaxed font-medium">
+                  ข้อมูลคำแปลและเวลาซิงค์ที่เคยทำไว้จะยังคงอยู่ในระบบ หากนำเพลงเดิมกลับมาเปิดอีกครั้งจะดึงข้อมูลเดิมกลับมาให้ทันทีครับ
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingHistoryItem}
+                onClick={() => setPendingDeleteHistoryItem(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                ย้อนกลับ
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingHistoryItem}
+                onClick={() => void handleConfirmDeleteHistoryItem()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingHistoryItem ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Trash2 size={14} />
+                )}
+                <span>ลบออกจากประวัติ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

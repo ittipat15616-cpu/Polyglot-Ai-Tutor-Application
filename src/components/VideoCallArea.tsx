@@ -70,6 +70,11 @@ import {
 } from '../services/tutorProfileService';
 import { TutorCustomizerModal } from './call/TutorCustomizerModal';
 import {
+  JumpToLatestButton,
+  TranscriptScrollModeToggle,
+  useTranscriptAutoScroll,
+} from './call/TranscriptScrollControls';
+import {
   acquireLiveSessionLock,
   releaseLiveSessionLock,
   forceStopActiveLiveSession,
@@ -215,6 +220,7 @@ export default function VideoCallArea({
   askPdfUrl,
   clearAskPdfUrl,
   hasFullPageAccess = false,
+  onLiveCallActiveChange,
   onOpenSubscription
 }: {
   activeLang: 'EN' | 'CN' | 'TH';
@@ -223,6 +229,7 @@ export default function VideoCallArea({
   askPdfUrl?: string | null;
   clearAskPdfUrl?: () => void;
   hasFullPageAccess?: boolean;
+  onLiveCallActiveChange?: (isLive: boolean) => void;
   onOpenSubscription?: (initialTab?: 'tiers' | 'topup' | 'lifetime') => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -257,14 +264,15 @@ export default function VideoCallArea({
   const [avatarState, setAvatarState] = useState<AvatarState>('idle');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [transcripts, setTranscripts] = useState<{ id: string, role: 'user' | 'model', text: string }[]>([]);
-  const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const [isCcEnabled, setIsCcEnabled] = useState(false);
 
-  useEffect(() => {
-    if (transcriptContainerRef.current) {
-      transcriptContainerRef.current.scrollTop = 0;
-    }
-  }, [transcripts]);
+  const lastCcTranscript = transcripts[transcripts.length - 1];
+  const ccContentKey = `${transcripts.length}:${lastCcTranscript?.id ?? ''}:${lastCcTranscript?.text.length ?? 0}`;
+  const ccScroll = useTranscriptAutoScroll({
+    contentKey: ccContentKey,
+    messageCount: transcripts.length,
+    enabled: isCalling && isCcEnabled,
+  });
 
 
   const [isDocBoardOpen, setIsDocBoardOpen] = useState(true);
@@ -392,6 +400,10 @@ export default function VideoCallArea({
   }, [activeLang, hasFullPageAccess]);
   const [isDuoLiveActive, setIsDuoLiveActive] = useState(false);
   const [isClassroomLiveActive, setIsClassroomLiveActive] = useState(false);
+  const isAnyLiveCallActive = isCalling || isDuoLiveActive || isClassroomLiveActive;
+  useEffect(() => {
+    onLiveCallActiveChange?.(isAnyLiveCallActive);
+  }, [isAnyLiveCallActive, onLiveCallActiveChange]);
   const [activeDualDeviceConfig, setActiveDualDeviceConfig] = useState<DualDevicePersonaConfig | null>(null);
   const activeDualDeviceConfigRef = useRef<DualDevicePersonaConfig | null>(null);
   const [roleplayProgressMap, setRoleplayProgressMap] = useState<Record<string, RoleplayProgressRecord>>({});
@@ -1965,7 +1977,12 @@ export default function VideoCallArea({
   };
 
   return (
-    <div className="flex flex-col h-full w-full gap-3 relative p-4" style={{ background: 'transparent' }}>
+    <div
+      className={`flex flex-col w-full gap-3 relative ${
+        isAnyLiveCallActive ? 'flex-1 min-h-0 lg:h-full lg:overflow-hidden p-2 sm:p-3' : 'h-full p-4'
+      }`}
+      style={{ background: 'transparent' }}
+    >
       {/* ── BYOK Promotion Banner (Slim & Dismissible) ── */}
       {(userSub?.tier === 'TESTING' || userSub?.tier === 'FREE') && !isByokActive && !isTestingBannerDismissed && (
         <div className="shrink-0 flex items-center justify-between gap-3 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-300 text-emerald-950 shadow-xs">
@@ -2176,11 +2193,11 @@ export default function VideoCallArea({
           />
         </div>
       ) : (
-      <div className="flex flex-row flex-1 w-full gap-2 md:gap-4 relative min-h-0">
+      <div className="flex flex-col md:flex-row flex-1 w-full gap-3 md:gap-4 relative min-h-0 lg:overflow-hidden">
         {/* Left: User & AI Camera Column */}
-      <div className="w-28 md:w-1/3 lg:w-1/4 flex flex-col gap-2 md:gap-4 shrink-0">
+      <div className="w-full md:w-[36%] lg:w-[32%] flex flex-col gap-2 md:gap-3 shrink-0 min-h-0 md:h-full">
         {!activeRoleplayConfig && !activeDualDeviceConfig && (
-          <div id="tutorial-call-serious-mode" className="flex justify-between items-center bg-white p-2 rounded-2xl shadow-sm border border-gray-100">
+          <div id="tutorial-call-serious-mode" className="flex justify-between items-center bg-white p-2 rounded-2xl shadow-sm border border-gray-100 shrink-0">
             <span className="text-sm font-bold text-gray-700 ml-2">โหมดฝึกพูดจริงจัง</span>
             <button 
               onClick={() => {
@@ -2200,13 +2217,12 @@ export default function VideoCallArea({
             </button>
           </div>
         )}
-        {/* Cameras Wrapper: Always Column */}
-        <div className="flex flex-col gap-2 md:gap-4 flex-1 min-h-0 shrink-0">
+        {/* Cameras Wrapper: Compact Row on Mobile, Column on Desktop */}
+        <div className="flex flex-row md:flex-col gap-2 md:gap-3 flex-1 min-h-0 shrink-0">
           {/* AI Panel — Dual-Device Persona OR Roleplay Character Profile OR Free Talk Tutor */}
           <div
-            className="flex-1 overflow-hidden relative rounded-2xl border border-indigo-100"
+            className="flex-1 min-h-[160px] md:min-h-[180px] overflow-hidden relative rounded-2xl border border-indigo-100"
             style={{
-              minHeight: 220,
               background:
                 activeDualDeviceConfig || activeRoleplayConfig
                   ? 'linear-gradient(155deg,#f8fafc,#eef2ff)'
@@ -2346,7 +2362,7 @@ export default function VideoCallArea({
           </div>
           
           {/* User Camera and Screen Share */}
-          <div className="shrink-0 bg-black overflow-hidden relative w-1/3 md:w-full md:h-1/3 md:min-h-[160px] rounded-2xl shadow-inner">
+          <div className="shrink-0 bg-black overflow-hidden relative w-1/3 md:w-full h-[160px] md:h-[140px] lg:h-[155px] rounded-2xl shadow-inner">
             {screenStream && (
               <video 
                  ref={screenVideoRef} 
@@ -2609,53 +2625,78 @@ export default function VideoCallArea({
           )}
         </div>
 
-        {/* ── Subtitles / Script Box (Auto-hidden when call ends) ── */}
+        {/* ── Subtitles / Script Box (Strictly isolated scroll box, chronological order, 2-mode toggle) ── */}
         {isCalling && isCcEnabled && (
-          <div 
-            ref={transcriptContainerRef} 
-            className="flex-1 min-h-[120px] max-h-[250px] bg-gray-900 rounded-2xl shadow-inner border border-gray-800 p-3.5 overflow-y-auto flex flex-col gap-2.5 scrollbar-thin scrollbar-thumb-white/20 scrollbar-track-transparent shrink-0 text-sm"
-          >
-            <div className="flex items-center justify-between pb-1.5 border-b border-gray-800 text-xs text-gray-400 shrink-0">
-              <span className="font-semibold text-gray-300 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                สคริปต์การสนทนา (Live Script)
+          <div className="bg-gray-900 rounded-2xl shadow-inner border border-gray-800 flex flex-col h-[230px] sm:h-[250px] lg:h-[260px] shrink-0 overflow-hidden text-sm">
+            <div className="px-3 py-2 border-b border-gray-800 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400 shrink-0 bg-gray-950/60">
+              <span className="font-semibold text-gray-200 flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                สคริปต์สด (CC)
               </span>
-              <button 
-                onClick={() => setIsCcEnabled(false)}
-                className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-gray-800 transition-colors"
-                title="ปิดสคริปต์"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            {transcripts.length === 0 ? (
-              <div className="flex items-center justify-center h-full text-gray-500 font-medium py-3">
-                กำลังรอการสนทนา...
+              <div className="flex items-center gap-1.5">
+                <TranscriptScrollModeToggle
+                  scrollMode={ccScroll.scrollMode}
+                  onSelectAuto={ccScroll.selectAutoMode}
+                  onSelectFree={ccScroll.selectFreeMode}
+                  theme="dark"
+                  compact
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsCcEnabled(false)}
+                  className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-gray-800 transition-colors cursor-pointer"
+                  title="ปิดสคริปต์"
+                >
+                  <X size={14} />
+                </button>
               </div>
-            ) : (
-              [...transcripts].reverse().map(t => (
-                <div key={t.id} className={t.role === 'user' ? 'text-right' : 'text-left'}>
-                  <span className={t.role === 'user' ? 'text-amber-400 font-bold mr-2' : 'text-emerald-400 font-bold mr-2'}>
-                    {t.role === 'user'
-                      ? 'คุณ:'
-                      : activeRoleplayConfig
-                      ? `${activeRoleplayConfig.mission.aiRoleName}:`
-                      : activeLang === 'CN'
-                      ? 'หลี่เหล่าซือ:'
-                      : activeLang === 'EN'
-                      ? 'Mr.Pe:'
-                      : 'ครูไทย AI:'}
-                  </span>
-                  <span className="text-gray-100 leading-relaxed">{t.text}</span>
-                </div>
-              ))
-            )}
+            </div>
+
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              <div
+                ref={ccScroll.containerRef}
+                onScroll={ccScroll.handleScroll}
+                onWheel={ccScroll.handleWheel}
+                onTouchStart={ccScroll.handleTouchStart}
+                className="flex-1 overflow-y-auto overscroll-contain p-3 pb-11 flex flex-col gap-2.5 scrollbar-thin scrollbar-thumb-white/20 scrollbar-track-transparent"
+              >
+                {transcripts.length === 0 ? (
+                  <div className="flex items-center justify-center h-full text-gray-500 font-medium py-3">
+                    กำลังรอการสนทนา...
+                  </div>
+                ) : (
+                  transcripts.map(t => (
+                    <div key={t.id} className={t.role === 'user' ? 'text-right' : 'text-left'}>
+                      <span className={t.role === 'user' ? 'text-amber-400 font-bold mr-2' : 'text-emerald-400 font-bold mr-2'}>
+                        {t.role === 'user'
+                          ? 'คุณ:'
+                          : activeRoleplayConfig
+                          ? `${activeRoleplayConfig.mission.aiRoleName}:`
+                          : activeLang === 'CN'
+                          ? 'หลี่เหล่าซือ:'
+                          : activeLang === 'EN'
+                          ? 'Mr.Pe:'
+                          : 'ครูไทย AI:'}
+                      </span>
+                      <span className="text-gray-100 leading-relaxed">{t.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <JumpToLatestButton
+                visible={ccScroll.showJumpButton}
+                unseenCount={ccScroll.unseenCount}
+                onClick={ccScroll.jumpToLatest}
+                theme="dark"
+              />
+            </div>
           </div>
         )}
       </div>
 
       {/* Right: Board/Canvas Wrapper */}
-      <div className={`flex-1 min-w-0 flex flex-col gap-2 md:gap-4 overflow-y-auto pr-1 pb-4`}>
+      <div className="flex-1 min-w-0 flex flex-col gap-2 md:gap-4 md:h-full md:min-h-0 overflow-y-auto overscroll-contain pr-1 pb-4">
         {/* Live Roleplay Mission HUD (Shown during active Roleplay call) */}
         {isCalling && activeRoleplayConfig && (
           <div id="tutorial-roleplay-live-hud" className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 shrink-0 space-y-3">

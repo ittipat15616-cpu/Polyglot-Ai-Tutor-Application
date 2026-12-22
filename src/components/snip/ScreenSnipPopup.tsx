@@ -6,6 +6,8 @@ import {
   Check,
   Copy,
   Crop,
+  Eye,
+  EyeOff,
   Key,
   Lasso,
   Loader2,
@@ -144,6 +146,8 @@ export const ScreenSnipPopup: React.FC<ScreenSnipPopupProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedReading, setCopiedReading] = useState(false);
+  const [showEnglishPhonetics, setShowEnglishPhonetics] = useState(false);
+  const [showTargetEnglishPhonetics, setShowTargetEnglishPhonetics] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   const [isSaved, setIsSaved] = useState(false);
@@ -199,6 +203,8 @@ export const ScreenSnipPopup: React.FC<ScreenSnipPopupProps> = ({
       setIsLoadingBasic(true);
       setErrorMsg(null);
       setDeepResult(null);
+      setShowEnglishPhonetics(false);
+      setShowTargetEnglishPhonetics(false);
 
       try {
         const guessed = guessLangFromText(clean);
@@ -863,54 +869,113 @@ export const ScreenSnipPopup: React.FC<ScreenSnipPopupProps> = ({
 
           {/* SECTION 1: Source Reading Box (ABOVE extracted text) + Editable Source Text */}
           <div className="space-y-2.5">
-            {/* Dedicated Free Reading Box directly ABOVE extracted source text (Pinyin / English IPA Phonetics) */}
-            {(sourceReading ||
-              (targetLang === 'TH' && thaiPhonetic) ||
-              ((isLoadingBasic || isRunningFreeOcr) &&
-                editableText.trim().length > 0 &&
-                detectedSourceLang !== 'TH')) && (
-              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-3.5 py-2.5 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-indigo-800">
-                    คำอ่าน · {getReadingLabelForLang(detectedSourceLang)}
-                  </span>
-                  {sourceReading && (
-                    <button
-                      type="button"
-                      onClick={handleCopyReading}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-indigo-200/80 text-indigo-700 hover:bg-indigo-100/70 text-[11px] font-semibold transition-colors cursor-pointer"
-                    >
-                      {copiedReading ? (
-                        <Check size={11} className="text-emerald-600" />
-                      ) : (
-                        <Copy size={11} />
+            {/* Dedicated Free Reading Box directly ABOVE extracted source text:
+                - Chinese (CN) / JP / KR: ALWAYS shown immediately (Pinyin / Romaji / Romanization)
+                - English (EN): Hidden by default behind a clean on-demand "ดู Phonetics" button */}
+            {detectedSourceLang === 'EN' ? (
+              (sourceReading || (targetLang === 'TH' && thaiPhonetic)) && (
+                <div className="space-y-2">
+                  {!showEnglishPhonetics ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowEnglishPhonetics(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Eye size={13} />
+                        <span>ดู Phonetics (คำอ่านภาษาอังกฤษ)</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-3.5 py-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-indigo-800">
+                          คำอ่าน · {getReadingLabelForLang('EN')}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {sourceReading && (
+                            <button
+                              type="button"
+                              onClick={handleCopyReading}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-indigo-200/80 text-indigo-700 hover:bg-indigo-100/70 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              {copiedReading ? (
+                                <Check size={11} className="text-emerald-600" />
+                              ) : (
+                                <Copy size={11} />
+                              )}
+                              <span>{copiedReading ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowEnglishPhonetics(false)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-slate-200 text-slate-600 hover:text-slate-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <EyeOff size={11} />
+                            <span>ซ่อน</span>
+                          </button>
+                        </div>
+                      </div>
+                      {sourceReading && (
+                        <div className="font-mono text-[13px] font-semibold text-indigo-950 leading-relaxed break-words select-text">
+                          {sourceReading}
+                        </div>
                       )}
-                      <span>{copiedReading ? 'คัดลอกแล้ว' : 'คัดลอกคำอ่าน'}</span>
-                    </button>
+                      {targetLang === 'TH' && thaiPhonetic && (
+                        <div className="text-xs text-slate-600 leading-relaxed break-words pt-0.5 border-t border-indigo-200/50">
+                          ออกเสียงไทย: {thaiPhonetic}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
+              )
+            ) : (
+              (sourceReading ||
+                (targetLang === 'TH' && thaiPhonetic) ||
+                ((isLoadingBasic || isRunningFreeOcr) &&
+                  editableText.trim().length > 0 &&
+                  detectedSourceLang !== 'TH')) && (
+                <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-3.5 py-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-indigo-800">
+                      คำอ่าน · {getReadingLabelForLang(detectedSourceLang)}
+                    </span>
+                    {sourceReading && (
+                      <button
+                        type="button"
+                        onClick={handleCopyReading}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-indigo-200/80 text-indigo-700 hover:bg-indigo-100/70 text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        {copiedReading ? (
+                          <Check size={11} className="text-emerald-600" />
+                        ) : (
+                          <Copy size={11} />
+                        )}
+                        <span>{copiedReading ? 'คัดลอกแล้ว' : 'คัดลอกคำอ่าน'}</span>
+                      </button>
+                    )}
+                  </div>
 
-                {sourceReading ? (
-                  <div
-                    className={`text-sm font-semibold text-indigo-950 leading-relaxed break-words select-text ${
-                      detectedSourceLang === 'EN' ? 'font-mono text-[13px]' : ''
-                    }`}
-                  >
-                    {sourceReading}
-                  </div>
-                ) : isLoadingBasic || isRunningFreeOcr ? (
-                  <div className="flex items-center gap-1.5 text-xs text-indigo-600 py-0.5">
-                    <Loader2 size={12} className="animate-spin" />
-                    <span>กำลังสร้างคำอ่าน (ฟรี)...</span>
-                  </div>
-                ) : null}
+                  {sourceReading ? (
+                    <div className="text-sm font-semibold text-indigo-950 leading-relaxed break-words select-text">
+                      {sourceReading}
+                    </div>
+                  ) : isLoadingBasic || isRunningFreeOcr ? (
+                    <div className="flex items-center gap-1.5 text-xs text-indigo-600 py-0.5">
+                      <Loader2 size={12} className="animate-spin" />
+                      <span>กำลังสร้างคำอ่าน (ฟรี)...</span>
+                    </div>
+                  ) : null}
 
-                {targetLang === 'TH' && thaiPhonetic && (
-                  <div className="text-xs text-slate-600 leading-relaxed break-words pt-0.5 border-t border-indigo-200/50">
-                    ออกเสียงไทย: {thaiPhonetic}
-                  </div>
-                )}
-              </div>
+                  {targetLang === 'TH' && thaiPhonetic && (
+                    <div className="text-xs text-slate-600 leading-relaxed break-words pt-0.5 border-t border-indigo-200/50">
+                      ออกเสียงไทย: {thaiPhonetic}
+                    </div>
+                  )}
+                </div>
+              )
             )}
 
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1072,11 +1137,37 @@ export const ScreenSnipPopup: React.FC<ScreenSnipPopupProps> = ({
                 <div className="text-base sm:text-lg font-bold text-slate-900 leading-relaxed whitespace-pre-wrap break-words">
                   {translatedText}
                 </div>
-                {targetReading && (
-                  <div className="text-sm font-medium text-sky-700 leading-relaxed break-words">
-                    {targetReading}
-                  </div>
-                )}
+                {targetReading &&
+                  (targetLang === 'EN' ? (
+                    showTargetEnglishPhonetics ? (
+                      <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                        <div className="font-mono text-xs font-semibold text-sky-800 leading-relaxed break-words select-text">
+                          {targetReading}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowTargetEnglishPhonetics(false)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                        >
+                          <EyeOff size={11} />
+                          <span>ซ่อน Phonetics</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowTargetEnglishPhonetics(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 hover:bg-sky-50 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Eye size={12} />
+                        <span>ดู Phonetics</span>
+                      </button>
+                    )
+                  ) : (
+                    <div className="text-sm font-medium text-sky-700 leading-relaxed break-words">
+                      {targetReading}
+                    </div>
+                  ))}
                 {targetLang !== 'TH' && thaiPhonetic && (
                   <div className="text-xs text-slate-500 leading-relaxed break-words">
                     ออกเสียงไทย: {thaiPhonetic}

@@ -42,6 +42,8 @@ export interface KaraokeLine {
   reading?: string; // Generalized reading / romanization / pronunciation guide for any language
   thaiTranslation: string; // Natural Thai translation (empty in 100% free lyrics-only mode)
   words?: KaraokeWordTiming[]; // Optional precision word/character-level tap-synced timings
+  /** Ephemeral server-signed HMAC proof confirming this translation came from our AI (stripped before Firestore writes) */
+  aiProof?: string;
 }
 
 export interface KaraokeVocabItem {

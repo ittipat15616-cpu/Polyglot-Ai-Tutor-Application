@@ -79,11 +79,12 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
     const containerRef = useRef<HTMLDivElement | null>(null);
     const playerRef = useRef<any>(null);
     const isPlayingRef = useRef(false);
-    // High-precision clock interpolation refs (eliminates YouTube's ~250ms getCurrentTime stepping)
+    // High-precision clock interpolation refs (eliminates YouTube's ~250ms getCurrentTime stepping & prevents backwards jitter)
     const playbackRateRef = useRef<number>(playbackRate || 1);
     const anchorVideoTimeRef = useRef<number>(0);
     const anchorPerfNowRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : Date.now());
     const lastRawYtTimeRef = useRef<number>(0);
+    const lastEmittedSecRef = useRef<number>(0);
 
     const [activeVideoId, setActiveVideoId] = useState(videoId);
     const [altIndex, setAltIndex] = useState(0);
@@ -110,6 +111,7 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       anchorVideoTimeRef.current = safeSec;
       anchorPerfNowRef.current = nowMs();
       lastRawYtTimeRef.current = safeSec;
+      lastEmittedSecRef.current = safeSec;
     };
 
     const computeInterpolatedTime = (): number => {
@@ -125,8 +127,12 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       }
 
       if (!isPlayingRef.current) {
-        setClockAnchor(rawYt);
-        return rawYt;
+        // When paused, freeze immediately without advancing (only snap if user scrubbed YouTube slider while paused)
+        if (Math.abs(rawYt - lastRawYtTimeRef.current) > 0.08) {
+          setClockAnchor(rawYt);
+          return rawYt;
+        }
+        return lastEmittedSecRef.current;
       }
 
       const tNow = nowMs();
@@ -134,31 +140,33 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
       const elapsedSec = Math.max(0, (tNow - anchorPerfNowRef.current) / 1000);
       const predicted = anchorVideoTimeRef.current + elapsedSec * rate;
 
-      // Whenever YouTube advances its stepped raw clock (or user scrubbed/buffered),
-      // re-anchor cleanly if YouTube reported a new tick or drift exceeds 0.25s.
       const ytTicked = Math.abs(rawYt - lastRawYtTimeRef.current) > 0.001;
       const drift = rawYt - predicted;
 
-      if (Math.abs(drift) > 0.28) {
-        // Seek, stall, or buffer jump -> snap anchor to YouTube truth immediately
+      if (Math.abs(drift) > 0.45) {
+        // Explicit seek, stall, or buffer jump -> snap cleanly to YouTube truth
         anchorVideoTimeRef.current = rawYt;
         anchorPerfNowRef.current = tNow;
         lastRawYtTimeRef.current = rawYt;
+        lastEmittedSecRef.current = rawYt;
         return rawYt;
       }
 
       if (ytTicked) {
-        // Smooth blend (65% YouTube tick + 35% predicted) avoids visual stutter while staying tightly locked
-        const blended = Math.max(0, rawYt * 0.65 + predicted * 0.35);
+        // Gently absorb drift forward while enforcing strict monotonicity (NEVER moves backwards on YT ticks!)
+        const blended = Math.max(lastEmittedSecRef.current, Math.max(0, predicted + drift * 0.25));
         anchorVideoTimeRef.current = blended;
         anchorPerfNowRef.current = tNow;
         lastRawYtTimeRef.current = rawYt;
+        lastEmittedSecRef.current = blended;
         return blended;
       }
 
-      // Clamp forward extrapolation to max 0.35s ahead of last raw YouTube clock in case video silently stalled
-      const clamped = Math.min(predicted, rawYt + 0.35 * Math.max(1, rate));
-      return Math.max(0, clamped);
+      // Smooth forward extrapolation between YT ticks, capped to 0.45s ahead in case video silently buffers
+      const clamped = Math.min(predicted, rawYt + 0.45 * Math.max(1, rate));
+      const monotonic = Math.max(lastEmittedSecRef.current, Math.max(0, clamped));
+      lastEmittedSecRef.current = monotonic;
+      return monotonic;
     };
 
     useEffect(() => {
@@ -269,8 +277,13 @@ export const YouTubeKaraokePlayer = forwardRef<YouTubePlayerHandle, YouTubeKarao
               onPlayStateChangeRef.current?.(playing);
               try {
                 const t = Number(e.target.getCurrentTime?.()) || 0;
-                setClockAnchor(t);
-                onTimeUpdateRef.current(t, playing);
+                // Avoid tiny backward snap when pausing right between YT ticks
+                const safeT =
+                  !playing && Math.abs(t - lastEmittedSecRef.current) < 0.25
+                    ? lastEmittedSecRef.current
+                    : t;
+                setClockAnchor(safeT);
+                onTimeUpdateRef.current(safeT, playing);
               } catch {}
             },
             onPlaybackRateChange: (e: any) => {

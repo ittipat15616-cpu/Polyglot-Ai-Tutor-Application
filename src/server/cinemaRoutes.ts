@@ -23,8 +23,14 @@ import { recordSystemErrorLog } from "./commercialRoutes";
 import {
   detectKaraokeLanguageFromText,
   getKaraokeLanguageMeta,
+  isMeaningfulLyricLine,
   normalizeKaraokeLanguage,
 } from "../utils/karaokeUtils";
+import {
+  normalizeProofLineText,
+  signAiTranslationProof,
+  verifyAiTranslationProof,
+} from "./aiProofUtils";
 import { CURATED_CINEMA_CLIPS } from "../data/cinema/curatedClips";
 import {
   CINEMA_CHUNK_DURATION_SEC,
@@ -137,7 +143,11 @@ async function fetchSupadataYouTubeTranscript(
       text: "false",
     });
     const cleanLang = String(preferredLang || "").trim().toLowerCase();
-    if (["en", "zh", "ja", "ko", "fr", "es", "de"].includes(cleanLang)) {
+    if (
+      ["en", "zh", "ja", "ko", "fr", "es", "de", "vi", "id", "it", "pt", "ru", "hi", "th"].includes(
+        cleanLang
+      )
+    ) {
       qs.set("lang", cleanLang);
     }
 
@@ -806,9 +816,36 @@ export function registerCinemaRoutes(
     };
   }
 
+  async function isPublicCommunityCinemaClip(videoKey: string): Promise<boolean> {
+    const cleanKey = String(videoKey || "").trim();
+    if (!cleanKey) return false;
+    if (firestoreAdmin) {
+      try {
+        const snap = await firestoreAdmin.collection("cinema_community").doc(cleanKey).get();
+        if (snap.exists) {
+          const d = snap.data() as any;
+          return d?.isPublic !== false;
+        }
+      } catch {}
+    }
+    const mem = manifestMemory[cleanKey];
+    return Boolean(mem && !mem.curatedId);
+  }
+
+  function stripAiProofFromChunk(chunk: CinemaChunkData): CinemaChunkData {
+    return {
+      ...chunk,
+      lines: (chunk.lines || []).map((l) => {
+        const { aiProof: _drop, ...rest } = l as any;
+        return rest as CinemaLine;
+      }),
+    };
+  }
+
   async function ensureCinemaAccess(
     user: VerifiedAuthUser | null | undefined,
-    res: express.Response
+    res: express.Response,
+    allowIfPublicCommunityKey?: string
   ): Promise<boolean> {
     if (!user) {
       res.status(401).json({
@@ -819,6 +856,9 @@ export function registerCinemaRoutes(
     }
     const sub = await loadEffectiveServerSubscription(firestoreAdmin || null, user);
     if (!hasServerFullPageAccess(sub, user)) {
+      if (allowIfPublicCommunityKey && (await isPublicCommunityCinemaClip(allowIfPublicCommunityKey))) {
+        return true;
+      }
       res.status(403).json({
         featureLocked: true,
         requiresFullPageAccess: true,
@@ -848,8 +888,14 @@ export function registerCinemaRoutes(
             1,
             Number(d.totalChunks) || Math.ceil((Number(d.durationSec) || 300) / CINEMA_CHUNK_DURATION_SEC)
           );
+          const translatedLineCount = Number(d.translatedLineCount) || 0;
+          const totalLineCount = Number(d.totalLineCount) || 0;
           const status: "complete" | "partial" =
-            cachedIndices.length >= totalChunks ? "complete" : "partial";
+            d.cacheStatus === "complete" ||
+            cachedIndices.length >= totalChunks ||
+            (totalLineCount > 0 && translatedLineCount >= totalLineCount)
+              ? "complete"
+              : "partial";
           rebuilt[docSnap.id] = {
             videoKey: docSnap.id,
             videoId: d.videoId || undefined,
@@ -857,6 +903,8 @@ export function registerCinemaRoutes(
             status,
             cachedChunkIndices: [...cachedIndices].sort((a, b) => a - b),
             totalChunks,
+            translatedLineCount: translatedLineCount || undefined,
+            totalLineCount: totalLineCount || undefined,
             durationSec: Number(d.durationSec) || totalChunks * CINEMA_CHUNK_DURATION_SEC,
             language: String(d.language || "en"),
             languageLabel: d.languageLabel || undefined,
@@ -866,13 +914,18 @@ export function registerCinemaRoutes(
             thumbnailUrl: d.thumbnailUrl || undefined,
             playCount: Number(d.playCount) || 1,
             updatedAt: Number(d.updatedAt) || now,
+            createdByUid: typeof d.createdByUid === "string" ? d.createdByUid : undefined,
           };
         });
         manifestMemory = { ...rebuilt, ...manifestMemory };
-        // Prefer freshest Firestore cachedChunkIndices if larger
+        // Prefer whichever record is fresher by updatedAt (or has more cached chunks / complete status)
         for (const [k, v] of Object.entries(rebuilt)) {
           const cur = manifestMemory[k];
-          if (!cur || (v.cachedChunkIndices.length >= cur.cachedChunkIndices.length)) {
+          if (
+            !cur ||
+            (v.updatedAt || 0) > (cur.updatedAt || 0) ||
+            (v.status === "complete" && cur.status !== "complete" && (v.updatedAt || 0) >= (cur.updatedAt || 0))
+          ) {
             manifestMemory[k] = v;
           }
         }
@@ -990,12 +1043,23 @@ export function registerCinemaRoutes(
     const existingIndices = new Set<number>(manifestMemory[videoKey]?.cachedChunkIndices || []);
     existingIndices.add(chunk.chunkIndex);
 
+    let existingCreatedByUid = manifestMemory[videoKey]?.createdByUid;
+    let existingAddedAt = manifestMemory[videoKey]?.updatedAt;
+    let existingTranslatedLineCount = manifestMemory[videoKey]?.translatedLineCount || 0;
+    let existingTotalLineCount = manifestMemory[videoKey]?.totalLineCount || 0;
+
     if (firestoreAdmin) {
       try {
         const parentRef = firestoreAdmin.collection("cinema_videos").doc(videoKey);
         const parentSnap = await parentRef.get();
         if (parentSnap.exists) {
           const prevData = parentSnap.data() as any;
+          if (typeof prevData?.createdByUid === "string" && prevData.createdByUid) {
+            existingCreatedByUid = prevData.createdByUid;
+          }
+          if (typeof prevData?.addedAt === "number" && prevData.addedAt > 0) {
+            existingAddedAt = prevData.addedAt;
+          }
           if (Array.isArray(prevData?.cachedChunkIndices)) {
             for (const n of prevData.cachedChunkIndices) {
               if (Number.isInteger(n) && n >= 0) existingIndices.add(n);
@@ -1007,9 +1071,33 @@ export function registerCinemaRoutes(
 
     const sortedIndices = Array.from(existingIndices).sort((a, b) => a - b);
     const safeTotal = Math.max(1, totalChunks, ...sortedIndices.map((i) => i + 1));
+
+    // Recompute live line translation counts across cached chunks in memory when available
+    let liveTranslatedLines = 0;
+    let liveTotalLines = 0;
+    for (const idx of sortedIndices) {
+      const ch = chunkMemoryCache.get(`${videoKey}::${idx}`);
+      if (ch && Array.isArray(ch.lines)) {
+        for (const l of ch.lines) {
+          const txt = String(l?.text || "").trim();
+          if (!txt) continue;
+          liveTotalLines++;
+          if (String(l?.thaiTranslation || "").trim().length > 0) {
+            liveTranslatedLines++;
+          }
+        }
+      }
+    }
+    const finalTotalLineCount = Math.max(liveTotalLines, existingTotalLineCount);
+    const finalTranslatedLineCount = Math.max(liveTranslatedLines, existingTranslatedLineCount);
+
     const status: "complete" | "partial" =
-      sortedIndices.length >= safeTotal ? "complete" : "partial";
+      sortedIndices.length >= safeTotal ||
+      (liveTotalLines > 0 && liveTranslatedLines >= liveTotalLines && sortedIndices.length >= Math.max(1, safeTotal - 1))
+        ? "complete"
+        : "partial";
     const now = Date.now();
+    const ownerUid = existingCreatedByUid || uid;
 
     const manifestEntry: CinemaCacheManifestEntry = {
       videoKey,
@@ -1018,6 +1106,8 @@ export function registerCinemaRoutes(
       status,
       cachedChunkIndices: sortedIndices,
       totalChunks: safeTotal,
+      translatedLineCount: finalTranslatedLineCount || undefined,
+      totalLineCount: finalTotalLineCount || undefined,
       durationSec,
       language,
       languageLabel,
@@ -1027,6 +1117,7 @@ export function registerCinemaRoutes(
       thumbnailUrl: thumbnailUrl.slice(0, 400),
       playCount: (manifestMemory[videoKey]?.playCount || 0) + 1,
       updatedAt: now,
+      createdByUid: ownerUid,
     };
     manifestMemory[videoKey] = manifestEntry;
 
@@ -1046,23 +1137,26 @@ export function registerCinemaRoutes(
           totalChunks: safeTotal,
           cachedChunkIndices: sortedIndices,
           cacheStatus: status,
+          translatedLineCount: finalTranslatedLineCount,
+          totalLineCount: finalTotalLineCount,
           playCount: manifestEntry.playCount,
           updatedAt: now,
-          createdByUid: uid,
+          createdByUid: ownerUid,
         };
         if (curatedId) parentPayload.curatedId = curatedId;
 
+        const cleanChunk = stripAiProofFromChunk(chunk);
         await Promise.all([
           parentRef.set(parentPayload, { merge: true }),
-          parentRef.collection("chunks").doc(String(chunk.chunkIndex)).set(chunk, { merge: true }),
+          parentRef.collection("chunks").doc(String(cleanChunk.chunkIndex)).set(cleanChunk, { merge: true }),
         ]);
 
-        // Also update community discovery index for non-curated YouTube clips
+        // Only update cinema_community if this clip is ALREADY published in community (explicit publish handles new listings)
         if (!curatedId) {
-          await firestoreAdmin
-            .collection("cinema_community")
-            .doc(videoKey)
-            .set(
+          const commRef = firestoreAdmin.collection("cinema_community").doc(videoKey);
+          const commSnap = await commRef.get();
+          if (commSnap.exists && (commSnap.data() as any)?.isPublic !== false) {
+            await commRef.set(
               {
                 videoKey,
                 videoId,
@@ -1076,14 +1170,17 @@ export function registerCinemaRoutes(
                 totalChunks: safeTotal,
                 cachedChunkIndices: sortedIndices,
                 cacheStatus: status,
+                translatedLineCount: finalTranslatedLineCount,
+                totalLineCount: finalTotalLineCount,
                 isPublic: true,
                 playCount: manifestEntry.playCount,
-                addedAt: manifestMemory[videoKey]?.updatedAt || now,
+                addedAt: existingAddedAt || now,
                 updatedAt: now,
-                createdByUid: uid,
+                createdByUid: ownerUid,
               },
               { merge: true }
             );
+          }
         }
       } catch (err) {
         console.warn("[Cinema Cache] Firestore write skipped:", err);
@@ -1206,8 +1303,15 @@ export function registerCinemaRoutes(
   app.post("/api/cinema/resolve", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
       const authUser = (req as any).authUser as VerifiedAuthUser;
-      if (!(await ensureCinemaAccess(authUser, res))) return;
-      const { videoId: inputVideoId, curatedId, language, category, title, channel } = req.body || {};
+      const {
+        videoId: inputVideoId,
+        curatedId,
+        language,
+        languageLabel,
+        category,
+        title,
+        channel,
+      } = req.body || {};
 
       const curated = curatedId ? CURATED_CLIP_BY_ID.get(String(curatedId)) : undefined;
       const cleanVideoId = extractYouTubeVideoIdCinema(curated?.videoId || inputVideoId || "");
@@ -1218,7 +1322,10 @@ export function registerCinemaRoutes(
       const matchedCurated = curated || CURATED_CLIP_BY_VIDEO_ID.get(cleanVideoId);
       const videoKey = makeCinemaVideoKey({ curatedId: matchedCurated?.id, videoId: cleanVideoId });
 
-      const [{ chunks, meta }, cachedRaw, ytMeta] = await Promise.all([
+      // Free users can open public Community clips for 0 credits! Non-community clips require full page access.
+      if (!(await ensureCinemaAccess(authUser, res, matchedCurated ? undefined : videoKey))) return;
+
+      const [{ chunks, meta }, cachedRaw, ytMeta, isCommunityClip] = await Promise.all([
         readAllCachedChunksForVideo(videoKey),
         readCachedRawCaptions(videoKey),
         matchedCurated
@@ -1232,6 +1339,7 @@ export function registerCinemaRoutes(
               views: 0,
             })
           : lookupYouTubeMetadata(cleanVideoId),
+        matchedCurated ? Promise.resolve(false) : isPublicCommunityCinemaClip(videoKey),
       ]);
 
       const durationSec = Math.max(
@@ -1253,9 +1361,17 @@ export function registerCinemaRoutes(
 
       const resolvedTitle = matchedCurated?.title || meta?.title || title || ytMeta.title;
       const resolvedChannel = matchedCurated?.channel || meta?.channel || channel || ytMeta.channel;
+      const rawReqLang = typeof language === "string" ? language.trim().toLowerCase() : "";
+      const isAutoLangRequest = !rawReqLang || rawReqLang === "auto";
+      const explicitReqLang = !isAutoLangRequest ? rawReqLang : "";
+      const explicitLangLabel =
+        typeof languageLabel === "string" && languageLabel.trim()
+          ? languageLabel.trim().slice(0, 40)
+          : "";
+
       let resolvedLang = normalizeKaraokeLanguage(
-        String(matchedCurated?.language || meta?.language || cachedRaw?.lang || language || ""),
-        "en"
+        String(matchedCurated?.language || meta?.language || cachedRaw?.lang || explicitReqLang || ""),
+        detectKaraokeLanguageFromText(`${resolvedTitle} ${resolvedChannel}`, "en")
       );
 
       let rawCaptionsByChunk: Record<number, CinemaRawCaptionLine[]> = {};
@@ -1288,12 +1404,21 @@ export function registerCinemaRoutes(
           captionFetchStatus = "user_daily_limit";
           captionFetchMessage = `คุณดึงซับคลิป YouTube ใหม่ครบโควต้าฟรี ${dailyLimit} คลิปของวันนี้แล้ว (คลิปในคลังแคชยังเปิดฟรีไม่อั้น) หรือคุณสามารถใช้ปุ่มให้ AI ถอดบทพูดจากคลิปนี้ / วางไฟล์ .SRT ได้ทันทีครับ`;
         } else {
-          const supaRes = await fetchSupadataYouTubeTranscript(cleanVideoId, resolvedLang);
+          const supaPreferredLang =
+            isAutoLangRequest && !matchedCurated?.language && !meta?.language
+              ? undefined
+              : resolvedLang;
+          const supaRes = await fetchSupadataYouTubeTranscript(cleanVideoId, supaPreferredLang);
           if (supaRes.status === "ok" && supaRes.lines.length > 0) {
             // Count against fair-use limit ONLY on successful fresh fetch
             await incrementUserDailyNewClipCount(authUser.uid);
+            const sampleCaptionText = supaRes.lines.slice(0, 8).map((l) => l.text).join(" ");
             const detectedLang = normalizeKaraokeLanguage(
-              matchedCurated?.language || meta?.language || supaRes.lang || resolvedLang,
+              matchedCurated?.language ||
+                meta?.language ||
+                explicitReqLang ||
+                supaRes.lang ||
+                detectKaraokeLanguageFromText(sampleCaptionText || resolvedTitle, resolvedLang),
               resolvedLang
             );
             resolvedLang = detectedLang;
@@ -1338,7 +1463,10 @@ export function registerCinemaRoutes(
         }
       }
 
-      const langMeta = getKaraokeLanguageMeta(resolvedLang);
+      const langMeta = getKaraokeLanguageMeta(
+        resolvedLang,
+        explicitLangLabel || meta?.languageLabel
+      );
 
       // Suggest 3 similar CC-friendly clips when this video has no captions
       const similarCcClips = !hasCaptions
@@ -1376,6 +1504,8 @@ export function registerCinemaRoutes(
         captionFetchStatus,
         captionFetchMessage,
         clipSummary: cachedClipSummary,
+        isCommunityPublished: Boolean(isCommunityClip),
+        createdByUid: typeof meta?.createdByUid === "string" ? meta.createdByUid : undefined,
         similarCcClips,
       });
     } catch (err: any) {
@@ -1411,8 +1541,6 @@ export function registerCinemaRoutes(
         skipGlobalCache,
       } = req.body || {};
 
-      if (!(await ensureCinemaAccess(authUser, res))) return;
-
       const chunkIndex = Math.max(0, Math.floor(Number(rawChunkIndex) || 0));
       const packIndex = Math.max(0, Math.floor(Number(rawPackIndex) || 0));
       const packMode = rawPackMode !== false; // default true: seamless subtitle-pack translation
@@ -1421,6 +1549,9 @@ export function registerCinemaRoutes(
         typeof rawVideoKey === "string" && rawVideoKey.trim()
           ? rawVideoKey.trim().slice(0, 128)
           : makeCinemaVideoKey({ curatedId, videoId: cleanVideoId });
+
+      const isCommunityClip = !curatedId && (await isPublicCommunityCinemaClip(videoKey));
+      if (!(await ensureCinemaAccess(authUser, res, isCommunityClip ? videoKey : undefined))) return;
 
       if (!Array.isArray(rawLines) || rawLines.length === 0) {
         return res.status(400).json({
@@ -1523,12 +1654,13 @@ export function registerCinemaRoutes(
       }
 
       // Enforce Cache-Only Free policy: ALWAYS reserve 1 BYOK unit (cinema_translate, 5/cycle) or 1 credit!
+      // Free users on public Community clips can still spend their own credits or BYOK quota.
       reservation = await reserveAiExecution(firestoreAdmin, authUser, {
         feature: "cinema_translate",
         creditCost: CINEMA_SUBTITLE_PACK_CREDITS,
         preferByok: Boolean(useByokQuota),
         byokKey,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunityClip,
         featureLockedMessage: CINEMA_LOCKED_MESSAGE,
       });
       if (!reservation.ok) {
@@ -1691,6 +1823,20 @@ ${JSON.stringify(batch)}`;
         const cleanText = tr?.tx || raw.text;
         const readingVal =
           tr?.rd || (/^[a-zA-Z0-9\s'".,!?()-]+$/.test(cleanText) ? cleanText : "");
+        const thaiVal = tr?.th || "";
+        const pinyinVal = isChinese ? readingVal : undefined;
+        const slangVal = tr?.sl || undefined;
+        const aiProof = thaiVal
+          ? signAiTranslationProof({
+              scope: "cinema",
+              itemKey: videoKey,
+              originalText: raw.text,
+              thaiTranslation: thaiVal,
+              reading: readingVal,
+              pinyin: pinyinVal,
+              slangNote: slangVal,
+            })
+          : undefined;
         return {
           id: `p${packIndex}_l${idx}_${Math.round(raw.startSec * 10)}`,
           index: idx,
@@ -1699,9 +1845,10 @@ ${JSON.stringify(batch)}`;
           speaker: tr?.sp || raw.speaker || undefined,
           text: cleanText,
           reading: readingVal,
-          pinyin: isChinese ? readingVal : undefined,
-          thaiTranslation: tr?.th || "",
-          slangNote: tr?.sl || undefined,
+          pinyin: pinyinVal,
+          thaiTranslation: thaiVal,
+          slangNote: slangVal,
+          ...(aiProof ? { aiProof } : {}),
         };
       });
 
@@ -2082,19 +2229,26 @@ Return STRICT JSON matching the schema.`;
     const wasByokRequest = Boolean(!paidWithCredits && reqByok.length > 15);
     let reservation: Awaited<ReturnType<typeof reserveAiExecution>> | null = null;
     try {
-      const { word, lineText, language, title } = req.body || {};
+      const { word, lineText, language, title, videoKey } = req.body || {};
       const cleanWord = String(word || "").trim().slice(0, 80);
       const cleanLine = String(lineText || "").trim().slice(0, 400);
       if (!cleanWord) {
         return res.status(400).json({ error: "กรุณาระบุคำศัพท์ที่ต้องการอธิบายครับ" });
       }
+      const cleanExplainVideoKey = String(videoKey || "")
+        .trim()
+        .replace(/[^a-zA-Z0-9_\-:]/g, "")
+        .slice(0, 120);
+      const isCommunityExplain = cleanExplainVideoKey
+        ? await isPublicCommunityCinemaClip(cleanExplainVideoKey)
+        : false;
 
       reservation = await reserveAiExecution(firestoreAdmin, authUser, {
         feature: "karaoke_explain",
         creditCost: 1,
         preferByok: wasByokRequest,
         byokKey: reqByok,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunityExplain,
         featureLockedMessage: CINEMA_LOCKED_MESSAGE,
         requireExplicitCreditConsent: true,
         explicitCreditConsent: paidWithCredits,
@@ -2192,8 +2346,6 @@ Return strict JSON:
     let reservation: Awaited<ReturnType<typeof reserveAiExecution>> | null = null;
 
     try {
-      if (!(await ensureCinemaAccess(authUser, res))) return;
-
       const {
         videoKey: rawVideoKey,
         videoId: rawVideoId,
@@ -2213,6 +2365,9 @@ Return strict JSON:
       if (!cleanVideoKey) {
         return res.status(400).json({ error: "ไม่พบรหัสคลิปวิดีโอที่ถูกต้องครับ" });
       }
+
+      if (!(await ensureCinemaAccess(authUser, res, cleanVideoKey))) return;
+      const isCommunitySummaryClip = await isPublicCommunityCinemaClip(cleanVideoKey);
 
       const skipGlobalCache = Boolean(rawSkipGlobalCache) || cleanVideoKey.startsWith("mp4_");
       const forceRefresh = Boolean(rawForceRefresh);
@@ -2334,7 +2489,7 @@ Return strict JSON:
         creditCost: 1,
         preferByok: wasByokRequest,
         byokKey: reqByok,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunitySummaryClip,
         featureLockedMessage: CINEMA_LOCKED_MESSAGE,
         requireExplicitCreditConsent: true,
         explicitCreditConsent: paidWithCredits,
@@ -2739,6 +2894,713 @@ Rules:
       );
       console.error("[Cinema Transcribe YouTube Chunk] Error:", err);
       return res.status(formatted.status).json(formatted.payload);
+    }
+  });
+
+  // 8. Persist edited / partially translated Cinema chunks permanently to global cache & community status (0 credits)
+  app.post("/api/cinema/save-chunks", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as VerifiedAuthUser;
+      const {
+        videoKey,
+        videoId,
+        curatedId,
+        title = "YouTube Video",
+        channel = "YouTube",
+        language = "en",
+        languageLabel,
+        category = "shorts",
+        thumbnailUrl = "",
+        durationSec = 300,
+        totalChunks = 1,
+        chunks = [],
+        translatedLineCount = 0,
+        totalLineCount = 0,
+        isAllTranslated = false,
+      } = req.body || {};
+
+      const cleanKey = String(videoKey || "").trim();
+      if (!cleanKey || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanKey)) {
+        return res.status(400).json({ error: "Invalid videoKey" });
+      }
+      if (!Array.isArray(chunks) || chunks.length === 0) {
+        return res.status(400).json({ error: "No chunks to save" });
+      }
+
+      const now = Date.now();
+      const sanitizedChunks: CinemaChunkData[] = chunks
+        .slice(0, 40)
+        .filter((c: any) => c && Number.isInteger(Number(c.chunkIndex)) && Number(c.chunkIndex) >= 0)
+        .map((c: any) => {
+          const idx = Number(c.chunkIndex);
+          const safeLines: CinemaLine[] = Array.isArray(c.lines)
+            ? c.lines.slice(0, 260).map((l: any, li: number) => ({
+                id: String(l?.id || `c${idx}_${li}`).slice(0, 96),
+                index: li,
+                startSec: Number.isFinite(Number(l?.startSec)) ? Math.max(0, Number(l.startSec)) : 0,
+                endSec: Number.isFinite(Number(l?.endSec)) ? Math.max(0.25, Number(l.endSec)) : 3,
+                ...(l?.speaker ? { speaker: String(l.speaker).slice(0, 80) } : {}),
+                text: String(l?.text || "").slice(0, 500),
+                ...(l?.reading ? { reading: String(l.reading).slice(0, 500) } : {}),
+                ...(l?.pinyin ? { pinyin: String(l.pinyin).slice(0, 500) } : {}),
+                thaiTranslation: String(l?.thaiTranslation || "").slice(0, 700),
+                ...(l?.slangNote ? { slangNote: String(l.slangNote).slice(0, 300) } : {}),
+              }))
+            : [];
+          return {
+            chunkIndex: idx,
+            startSec: Number.isFinite(Number(c.startSec)) ? Number(c.startSec) : idx * CINEMA_CHUNK_DURATION_SEC,
+            endSec: Number.isFinite(Number(c.endSec)) ? Number(c.endSec) : (idx + 1) * CINEMA_CHUNK_DURATION_SEC,
+            lines: safeLines,
+            keyExpressions: Array.isArray(c.keyExpressions) ? c.keyExpressions.slice(0, 12) : [],
+            sourceMethod: c.sourceMethod || "youtube_cc",
+            cachedAt: Number(c.cachedAt) || now,
+            updatedAt: now,
+            createdByUid: c.createdByUid || authUser.uid,
+          };
+        });
+
+      const savedIndices = sanitizedChunks.map((c) => c.chunkIndex).sort((a, b) => a - b);
+      for (const ch of sanitizedChunks) {
+        chunkMemoryCache.set(`${cleanKey}::${ch.chunkIndex}`, ch);
+      }
+
+      const safeTotal = Math.max(1, Number(totalChunks) || 1, ...savedIndices.map((i) => i + 1));
+      const safeTranslatedLines = Math.max(0, Number(translatedLineCount) || 0);
+      const safeTotalLines = Math.max(0, Number(totalLineCount) || 0);
+      const computedComplete =
+        Boolean(isAllTranslated) ||
+        (safeTotalLines > 0 && safeTranslatedLines >= safeTotalLines) ||
+        savedIndices.length >= safeTotal;
+      const status: "complete" | "partial" = computedComplete ? "complete" : "partial";
+
+      let existingCreatedByUid = manifestMemory[cleanKey]?.createdByUid;
+      let existingAddedAt = manifestMemory[cleanKey]?.updatedAt;
+      let existingPlayCount = manifestMemory[cleanKey]?.playCount || 1;
+      let isCurrentlyInCommunity = !curatedId;
+
+      if (firestoreAdmin) {
+        try {
+          const [parentSnap, commSnap] = await Promise.all([
+            firestoreAdmin.collection("cinema_videos").doc(cleanKey).get(),
+            firestoreAdmin.collection("cinema_community").doc(cleanKey).get(),
+          ]);
+          if (parentSnap.exists) {
+            const pData = parentSnap.data() as any;
+            if (typeof pData?.createdByUid === "string" && pData.createdByUid) {
+              existingCreatedByUid = pData.createdByUid;
+            }
+            if (typeof pData?.playCount === "number") existingPlayCount = Math.max(1, pData.playCount);
+          }
+          if (commSnap.exists) {
+            const cData = commSnap.data() as any;
+            if (typeof cData?.createdByUid === "string" && cData.createdByUid && !existingCreatedByUid) {
+              existingCreatedByUid = cData.createdByUid;
+            }
+            if (typeof cData?.addedAt === "number") existingAddedAt = cData.addedAt;
+            if (cData?.isPublic === false) isCurrentlyInCommunity = false;
+          }
+        } catch {}
+      }
+
+      const ownerUid = existingCreatedByUid || authUser.uid;
+      const canModifyGlobalContent =
+        isServerAdmin(authUser) || !existingCreatedByUid || existingCreatedByUid === authUser.uid;
+      if (!canModifyGlobalContent) {
+        return res.status(403).json({
+          error:
+            "เฉพาะเจ้าของคลิปเดิมหรือแอดมินเท่านั้นที่อัปเดตเนื้อหา/เวลาลงคลังส่วนกลางได้ การแก้ไขของคุณจะถูกบันทึกไว้ในบัญชีส่วนตัวครับ",
+        });
+      }
+
+      const manifestEntry: CinemaCacheManifestEntry = {
+        videoKey: cleanKey,
+        videoId: videoId ? String(videoId) : undefined,
+        curatedId: curatedId ? String(curatedId) : undefined,
+        status: safeTranslatedLines > 0 ? status : "uncached",
+        cachedChunkIndices: savedIndices,
+        totalChunks: safeTotal,
+        translatedLineCount: safeTranslatedLines,
+        totalLineCount: safeTotalLines || undefined,
+        durationSec: Math.max(1, Number(durationSec) || 300),
+        language: String(language || "en"),
+        languageLabel: languageLabel ? String(languageLabel).slice(0, 40) : undefined,
+        category: (category || "shorts") as CinemaCategory,
+        title: String(title || "YouTube Video").slice(0, 200),
+        channel: String(channel || "YouTube").slice(0, 160),
+        thumbnailUrl: String(thumbnailUrl || "").slice(0, 400),
+        playCount: existingPlayCount,
+        updatedAt: now,
+        createdByUid: ownerUid,
+      };
+      manifestMemory[cleanKey] = manifestEntry;
+
+      if (firestoreAdmin) {
+        try {
+          const parentRef = firestoreAdmin.collection("cinema_videos").doc(cleanKey);
+          const commRef = firestoreAdmin.collection("cinema_community").doc(cleanKey);
+          const commSnap = await commRef.get();
+          const alreadyPublishedInCommunity =
+            commSnap.exists && (commSnap.data() as any)?.isPublic !== false;
+
+          const writes: Promise<any>[] = [
+            parentRef.set(
+              {
+                videoKey: cleanKey,
+                ...(videoId ? { videoId: String(videoId) } : {}),
+                ...(curatedId ? { curatedId: String(curatedId) } : {}),
+                title: manifestEntry.title,
+                channel: manifestEntry.channel,
+                language: manifestEntry.language,
+                languageLabel: (manifestEntry.languageLabel || manifestEntry.language).slice(0, 40),
+                category: manifestEntry.category,
+                thumbnailUrl: manifestEntry.thumbnailUrl,
+                durationSec: manifestEntry.durationSec,
+                totalChunks: safeTotal,
+                cachedChunkIndices: savedIndices,
+                cacheStatus: manifestEntry.status,
+                translatedLineCount: safeTranslatedLines,
+                totalLineCount: safeTotalLines,
+                playCount: existingPlayCount,
+                updatedAt: now,
+                createdByUid: ownerUid,
+              },
+              { merge: true }
+            ),
+            ...sanitizedChunks.map((ch) =>
+              parentRef.collection("chunks").doc(String(ch.chunkIndex)).set(stripAiProofFromChunk(ch), { merge: true })
+            ),
+          ];
+
+          if (!curatedId && alreadyPublishedInCommunity) {
+            writes.push(
+              commRef.set(
+                {
+                  videoKey: cleanKey,
+                  ...(videoId ? { videoId: String(videoId) } : {}),
+                  title: manifestEntry.title,
+                  channel: manifestEntry.channel,
+                  language: manifestEntry.language,
+                  languageLabel: (manifestEntry.languageLabel || manifestEntry.language).slice(0, 40),
+                  category: manifestEntry.category,
+                  thumbnailUrl: manifestEntry.thumbnailUrl,
+                  durationSec: manifestEntry.durationSec,
+                  totalChunks: safeTotal,
+                  cachedChunkIndices: savedIndices,
+                  cacheStatus: manifestEntry.status,
+                  translatedLineCount: safeTranslatedLines,
+                  totalLineCount: safeTotalLines,
+                  isPublic: true,
+                  playCount: existingPlayCount,
+                  addedAt: existingAddedAt || now,
+                  updatedAt: now,
+                  createdByUid: ownerUid,
+                },
+                { merge: true }
+              )
+            );
+          }
+
+          await Promise.all(writes);
+        } catch (err) {
+          console.warn("[Cinema Save Chunks] Firestore write skipped:", err);
+        }
+      }
+
+      return res.json({ ok: true, manifestEntry });
+    } catch (err: any) {
+      console.error("[Cinema Save Chunks] Error:", err);
+      return res.status(500).json({ error: "ไม่สามารถบันทึกบทพูดลงระบบได้ในขณะนี้" });
+    }
+  });
+
+  // 9. Remove a clip from the Cinema Community listing (Owner / Admin / Original Uploader ONLY)
+  app.delete("/api/cinema/community/:videoKey", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as VerifiedAuthUser;
+      const cleanKey = String(req.params.videoKey || "").trim();
+      if (!cleanKey || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanKey)) {
+        return res.status(400).json({ error: "Invalid videoKey" });
+      }
+
+      const isAdminUser = isServerAdmin(authUser);
+      let docOwnerUid: string | undefined = manifestMemory[cleanKey]?.createdByUid;
+
+      if (firestoreAdmin) {
+        const commRef = firestoreAdmin.collection("cinema_community").doc(cleanKey);
+        const commSnap = await commRef.get();
+        if (commSnap.exists) {
+          const d = commSnap.data() as any;
+          if (typeof d?.createdByUid === "string" && d.createdByUid) {
+            docOwnerUid = d.createdByUid;
+          }
+        } else {
+          const parentSnap = await firestoreAdmin.collection("cinema_videos").doc(cleanKey).get();
+          if (parentSnap.exists) {
+            const p = parentSnap.data() as any;
+            if (typeof p?.createdByUid === "string" && p.createdByUid) {
+              docOwnerUid = p.createdByUid;
+            }
+          }
+        }
+
+        if (!isAdminUser && (!docOwnerUid || docOwnerUid !== authUser.uid)) {
+          return res.status(403).json({
+            error: "คุณไม่มีสิทธิ์ลบคลิปนี้ (ลบได้เฉพาะเจ้าของระบบ แอดมิน หรือบัญชีที่นำเข้าคลิปนี้)",
+          });
+        }
+
+        await commRef.delete();
+        return res.json({ ok: true, videoKey: cleanKey });
+      }
+
+      if (!isAdminUser && (!docOwnerUid || docOwnerUid !== authUser.uid)) {
+        return res.status(403).json({
+          error: "คุณไม่มีสิทธิ์ลบคลิปนี้ (ลบได้เฉพาะเจ้าของระบบ แอดมิน หรือบัญชีที่นำเข้าคลิปนี้)",
+        });
+      }
+
+      return res.json({ ok: true, videoKey: cleanKey });
+    } catch (err: any) {
+      console.error("[Cinema Community Delete] Error:", err);
+      return res.status(500).json({ error: "ไม่สามารถลบคลิปออกจากหน้าชุมชนได้ในขณะนี้" });
+    }
+  });
+
+  // 10. Explicitly Publish or Creator/Admin-Update a YouTube Clip to Cinema Community
+  // RULE: Must have >= 1 meaningful script line (translation is OPTIONAL!)
+  app.post("/api/cinema/community/publish", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
+    try {
+      const authUser = (req as any).authUser as VerifiedAuthUser;
+      const {
+        videoKey,
+        videoId,
+        curatedId,
+        title = "YouTube Video",
+        channel = "YouTube",
+        language = "en",
+        languageLabel,
+        category = "shorts",
+        thumbnailUrl = "",
+        durationSec = 300,
+        totalChunks = 1,
+        chunks = [],
+      } = req.body || {};
+
+      if (curatedId) {
+        return res.status(400).json({ error: "คลิปแนะนำอยู่ในคลังหลักของระบบแล้วครับ" });
+      }
+      const cleanKey = String(videoKey || "").trim();
+      const cleanVideoId = String(videoId || "").trim();
+      if (!cleanKey || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanKey) || !cleanVideoId) {
+        return res.status(400).json({ error: "สามารถแชร์ลงชุมชนได้เฉพาะคลิป YouTube เท่านั้นครับ" });
+      }
+      if (!Array.isArray(chunks) || chunks.length === 0) {
+        return res.status(400).json({ error: "ต้องมีสคริปต์หรือบทพูดอย่างน้อย 1 ท่อนก่อนจึงจะแชร์ลงชุมชนได้ครับ" });
+      }
+
+      const now = Date.now();
+      const sanitizedChunks: CinemaChunkData[] = chunks
+        .slice(0, 40)
+        .filter((c: any) => c && Number.isInteger(Number(c.chunkIndex)) && Number(c.chunkIndex) >= 0)
+        .map((c: any) => {
+          const idx = Number(c.chunkIndex);
+          const safeLines: CinemaLine[] = Array.isArray(c.lines)
+            ? c.lines
+                .slice(0, 260)
+                .map((l: any, li: number) => ({
+                  id: String(l?.id || `c${idx}_${li}`).slice(0, 96),
+                  index: li,
+                  startSec: Number.isFinite(Number(l?.startSec)) ? Math.max(0, Number(l.startSec)) : 0,
+                  endSec: Number.isFinite(Number(l?.endSec)) ? Math.max(0.25, Number(l.endSec)) : 3,
+                  ...(l?.speaker ? { speaker: String(l.speaker).slice(0, 80) } : {}),
+                  text: String(l?.text || "").trim().slice(0, 500),
+                  ...(l?.reading ? { reading: String(l.reading).slice(0, 500) } : {}),
+                  ...(l?.pinyin ? { pinyin: String(l.pinyin).slice(0, 500) } : {}),
+                  thaiTranslation: String(l?.thaiTranslation || "").slice(0, 700),
+                  ...(l?.slangNote ? { slangNote: String(l.slangNote).slice(0, 300) } : {}),
+                  ...(Array.isArray(l?.words) ? { words: l.words.slice(0, 80) } : {}),
+                }))
+                .filter((l: CinemaLine) => l.text.length > 0)
+            : [];
+          return {
+            chunkIndex: idx,
+            startSec: Number.isFinite(Number(c.startSec)) ? Number(c.startSec) : idx * CINEMA_CHUNK_DURATION_SEC,
+            endSec: Number.isFinite(Number(c.endSec)) ? Number(c.endSec) : (idx + 1) * CINEMA_CHUNK_DURATION_SEC,
+            lines: safeLines,
+            keyExpressions: Array.isArray(c.keyExpressions) ? c.keyExpressions.slice(0, 12) : [],
+            sourceMethod: c.sourceMethod || "youtube_cc",
+            cachedAt: Number(c.cachedAt) || now,
+            updatedAt: now,
+            createdByUid: c.createdByUid || authUser.uid,
+          };
+        })
+        .filter((c) => c.lines.length > 0);
+
+      const allLines = sanitizedChunks.flatMap((c) => c.lines);
+      const meaningfulLines = allLines.filter((l) => isMeaningfulLyricLine(l.text));
+      if (meaningfulLines.length === 0) {
+        return res.status(400).json({
+          error: "ต้องมีสคริปต์หรือบทพูดอย่างน้อย 1 ท่อนก่อนจึงจะแชร์ลงชุมชนได้ครับ",
+        });
+      }
+
+      // Check existing community ownership: only original creator or admin can overwrite full content/timing
+      let existingCreatedByUid: string | undefined;
+      let existingAddedAt: number | undefined;
+      let existingPlayCount = 1;
+      let alreadyPublished = false;
+
+      if (firestoreAdmin) {
+        try {
+          const [commSnap, parentSnap] = await Promise.all([
+            firestoreAdmin.collection("cinema_community").doc(cleanKey).get(),
+            firestoreAdmin.collection("cinema_videos").doc(cleanKey).get(),
+          ]);
+          if (commSnap.exists) {
+            const cd = commSnap.data() as any;
+            if (cd?.isPublic !== false) alreadyPublished = true;
+            if (typeof cd?.createdByUid === "string" && cd.createdByUid) existingCreatedByUid = cd.createdByUid;
+            if (typeof cd?.addedAt === "number") existingAddedAt = cd.addedAt;
+            if (typeof cd?.playCount === "number") existingPlayCount = Math.max(1, cd.playCount);
+          }
+          if (parentSnap.exists) {
+            const pd = parentSnap.data() as any;
+            if (!existingCreatedByUid && typeof pd?.createdByUid === "string" && pd.createdByUid) {
+              existingCreatedByUid = pd.createdByUid;
+            }
+            if (typeof pd?.playCount === "number") existingPlayCount = Math.max(existingPlayCount, pd.playCount);
+          }
+        } catch {}
+      }
+
+      if (
+        alreadyPublished &&
+        existingCreatedByUid &&
+        existingCreatedByUid !== authUser.uid &&
+        !isServerAdmin(authUser)
+      ) {
+        return res.status(403).json({
+          error:
+            "คลิปนี้อยู่ในชุมชนแล้ว เฉพาะเจ้าของคลิปเดิมหรือแอดมินเท่านั้นที่อัปเดตเนื้อหา/เวลาลงชุมชนได้ หากคุณแปลเพิ่มด้วย AI กรุณากดปุ่ม 'อัปเดตคำแปลลงชุมชน' แทนครับ",
+        });
+      }
+
+      const hasNonDash = (v?: string) => {
+        const s = String(v || "").trim();
+        return s.length > 0 && !/^[-–—.…\s]+$/.test(s);
+      };
+      const translatedCount = meaningfulLines.filter((l) => hasNonDash(l.thaiTranslation)).length;
+      const totalLineCount = meaningfulLines.length;
+      const savedIndices = sanitizedChunks.map((c) => c.chunkIndex).sort((a, b) => a - b);
+      const safeTotal = Math.max(1, Number(totalChunks) || 1, ...savedIndices.map((i) => i + 1));
+      const status: "complete" | "partial" | "uncached" =
+        translatedCount === 0
+          ? "uncached"
+          : translatedCount >= totalLineCount
+          ? "complete"
+          : "partial";
+
+      const ownerUid = existingCreatedByUid || authUser.uid;
+      for (const ch of sanitizedChunks) {
+        chunkMemoryCache.set(`${cleanKey}::${ch.chunkIndex}`, ch);
+      }
+
+      const manifestEntry: CinemaCacheManifestEntry = {
+        videoKey: cleanKey,
+        videoId: cleanVideoId,
+        status,
+        cachedChunkIndices: savedIndices,
+        totalChunks: safeTotal,
+        translatedLineCount: translatedCount,
+        totalLineCount,
+        durationSec: Math.max(1, Number(durationSec) || 300),
+        language: String(language || "en"),
+        languageLabel: languageLabel ? String(languageLabel).slice(0, 40) : undefined,
+        category: (category || "shorts") as CinemaCategory,
+        title: String(title || "YouTube Video").slice(0, 200),
+        channel: String(channel || "YouTube").slice(0, 160),
+        thumbnailUrl: String(thumbnailUrl || `https://i.ytimg.com/vi/${cleanVideoId}/hqdefault.jpg`).slice(0, 400),
+        playCount: existingPlayCount,
+        updatedAt: now,
+        createdByUid: ownerUid,
+      };
+      manifestMemory[cleanKey] = manifestEntry;
+
+      if (firestoreAdmin) {
+        const parentRef = firestoreAdmin.collection("cinema_videos").doc(cleanKey);
+        const commRef = firestoreAdmin.collection("cinema_community").doc(cleanKey);
+        const sharedMeta = {
+          videoKey: cleanKey,
+          videoId: cleanVideoId,
+          title: manifestEntry.title,
+          channel: manifestEntry.channel,
+          language: manifestEntry.language,
+          languageLabel: (manifestEntry.languageLabel || manifestEntry.language).slice(0, 40),
+          category: manifestEntry.category,
+          thumbnailUrl: manifestEntry.thumbnailUrl,
+          durationSec: manifestEntry.durationSec,
+          totalChunks: safeTotal,
+          cachedChunkIndices: savedIndices,
+          cacheStatus: status,
+          translatedLineCount: translatedCount,
+          totalLineCount,
+          playCount: existingPlayCount,
+          updatedAt: now,
+          createdByUid: ownerUid,
+        };
+        await Promise.all([
+          parentRef.set(sharedMeta, { merge: true }),
+          ...sanitizedChunks.map((ch) =>
+            parentRef.collection("chunks").doc(String(ch.chunkIndex)).set(stripAiProofFromChunk(ch), { merge: true })
+          ),
+          commRef.set(
+            {
+              ...sharedMeta,
+              isPublic: true,
+              addedAt: existingAddedAt || now,
+            },
+            { merge: true }
+          ),
+        ]);
+      }
+
+      return res.json({
+        ok: true,
+        isCommunityPublished: true,
+        createdByUid: ownerUid,
+        manifestEntry,
+      });
+    } catch (err: any) {
+      console.error("[Cinema Community Publish] Error:", err);
+      return res.status(500).json({ error: "ไม่สามารถแชร์คลิปลงชุมชนได้ในขณะนี้ครับ" });
+    }
+  });
+
+  // 11. Strict AI-Translation-Only Community Contribution (Fill-Missing-Only, Cryptographically Verified)
+  // NEVER touches timing, original text, word-sync, speaker, line order, or already-translated lines!
+  app.post("/api/cinema/community/merge-ai-translations", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
+    try {
+      const { videoKey, translations } = req.body || {};
+      const cleanKey = String(videoKey || "").trim();
+      if (!cleanKey || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanKey)) {
+        return res.status(400).json({ error: "Invalid videoKey" });
+      }
+      if (!Array.isArray(translations) || translations.length === 0) {
+        return res.status(400).json({ error: "ไม่พบคำแปลจาก AI ที่ต้องการอัปเดตลงชุมชนครับ" });
+      }
+
+      const isPublished = await isPublicCommunityCinemaClip(cleanKey);
+      if (!isPublished) {
+        return res.status(404).json({ error: "คลิปนี้ยังไม่ได้แชร์ลงชุมชนครับ กรุณากดปุ่ม 'แชร์ลงชุมชน' ก่อน" });
+      }
+
+      // 1. Verify HMAC-SHA256 aiProof for every submitted translation
+      type VerifiedPatch = {
+        normText: string;
+        startSec?: number;
+        thaiTranslation: string;
+        reading?: string;
+        pinyin?: string;
+        slangNote?: string;
+      };
+      const verifiedByNorm = new Map<string, VerifiedPatch[]>();
+      let rejectedCount = 0;
+
+      for (const item of translations.slice(0, 400)) {
+        const origText = String(item?.text || "").trim();
+        const thai = String(item?.thaiTranslation || "").trim();
+        const reading = item?.reading ? String(item.reading).trim() : "";
+        const pinyin = item?.pinyin ? String(item.pinyin).trim() : "";
+        const slangNote = item?.slangNote ? String(item.slangNote).trim() : "";
+        const proof = item?.aiProof;
+
+        const valid = verifyAiTranslationProof(
+          {
+            scope: "cinema",
+            itemKey: cleanKey,
+            originalText: origText,
+            thaiTranslation: thai,
+            reading: reading || undefined,
+            pinyin: pinyin || undefined,
+            slangNote: slangNote || undefined,
+          },
+          proof
+        );
+
+        if (!valid) {
+          rejectedCount += 1;
+          continue;
+        }
+        const nk = normalizeProofLineText(origText);
+        if (!nk) continue;
+        if (!verifiedByNorm.has(nk)) verifiedByNorm.set(nk, []);
+        verifiedByNorm.get(nk)!.push({
+          normText: nk,
+          startSec: Number.isFinite(Number(item?.startSec)) ? Number(item.startSec) : undefined,
+          thaiTranslation: thai.slice(0, 700),
+          reading: reading ? reading.slice(0, 500) : undefined,
+          pinyin: pinyin ? pinyin.slice(0, 500) : undefined,
+          slangNote: slangNote ? slangNote.slice(0, 300) : undefined,
+        });
+      }
+
+      if (verifiedByNorm.size === 0) {
+        return res.status(403).json({
+          error:
+            "สามารถอัปเดตลงชุมชนได้เฉพาะคำแปลที่สร้างจาก AI ของระบบเท่านั้นครับ (คำแปลที่พิมพ์เองจะถูกเก็บในบัญชีส่วนตัว)",
+        });
+      }
+
+      // 2. Load authoritative community chunks
+      const { chunks: authChunks, meta } = await readAllCachedChunksForVideo(cleanKey);
+      const chunkIndices = Object.keys(authChunks).map(Number).sort((a, b) => a - b);
+      if (chunkIndices.length === 0) {
+        return res.status(404).json({ error: "ไม่พบข้อมูลสคริปต์ของคลิปนี้ในชุมชนครับ" });
+      }
+
+      const hasNonDash = (v?: string) => {
+        const s = String(v || "").trim();
+        return s.length > 0 && !/^[-–—.…\s]+$/.test(s);
+      };
+
+      let updatedCount = 0;
+      let skippedAlreadyTranslatedCount = 0;
+      const dirtyChunkIndices = new Set<number>();
+      const now = Date.now();
+      const updatedChunksMap: Record<number, CinemaChunkData> = {};
+
+      // 3. Strict Fill-Missing-Only merge — NEVER alter text/timing/words/speaker/existing translations!
+      for (const cIdx of chunkIndices) {
+        const ch = authChunks[cIdx];
+        if (!ch) continue;
+        let chunkChanged = false;
+        const nextLines = (ch.lines || []).map((line) => {
+          const nk = normalizeProofLineText(line.text);
+          const candidates = verifiedByNorm.get(nk);
+          if (!candidates || candidates.length === 0) return line;
+
+          if (hasNonDash(line.thaiTranslation)) {
+            skippedAlreadyTranslatedCount += 1;
+            return line;
+          }
+
+          // Pick closest startSec candidate if duplicate dialogue lines exist
+          let best = candidates[0];
+          if (candidates.length > 1) {
+            let bestDiff = Infinity;
+            for (const cand of candidates) {
+              if (typeof cand.startSec === "number") {
+                const diff = Math.abs(cand.startSec - line.startSec);
+                if (diff < bestDiff) {
+                  bestDiff = diff;
+                  best = cand;
+                }
+              }
+            }
+          }
+
+          chunkChanged = true;
+          updatedCount += 1;
+          return {
+            ...line,
+            thaiTranslation: best.thaiTranslation,
+            reading: hasNonDash(line.reading) ? line.reading : best.reading || line.reading,
+            pinyin: hasNonDash(line.pinyin) ? line.pinyin : best.pinyin || line.pinyin,
+            slangNote: hasNonDash(line.slangNote) ? line.slangNote : best.slangNote || line.slangNote,
+          };
+        });
+
+        const nextChunk: CinemaChunkData = chunkChanged
+          ? { ...ch, lines: nextLines, updatedAt: now }
+          : ch;
+        updatedChunksMap[cIdx] = nextChunk;
+        if (chunkChanged) {
+          dirtyChunkIndices.add(cIdx);
+          chunkMemoryCache.set(`${cleanKey}::${cIdx}`, nextChunk);
+        }
+      }
+
+      // Compute accurate real-time translation status across all authoritative lines
+      const allAuthLines = Object.values(updatedChunksMap).flatMap((c) => c.lines || []);
+      const meaningfulLines = allAuthLines.filter((l) => isMeaningfulLyricLine(l.text));
+      const translatedCount = meaningfulLines.filter((l) => hasNonDash(l.thaiTranslation)).length;
+      const totalLineCount = meaningfulLines.length;
+      const safeTotal = Math.max(1, Number(meta?.totalChunks) || 1, ...chunkIndices.map((i) => i + 1));
+      const status: "complete" | "partial" | "uncached" =
+        translatedCount === 0
+          ? "uncached"
+          : translatedCount >= totalLineCount
+          ? "complete"
+          : "partial";
+
+      const prevManifest = manifestMemory[cleanKey];
+      const manifestEntry: CinemaCacheManifestEntry = {
+        videoKey: cleanKey,
+        videoId: meta?.videoId || prevManifest?.videoId,
+        status,
+        cachedChunkIndices: chunkIndices,
+        totalChunks: safeTotal,
+        translatedLineCount: translatedCount,
+        totalLineCount,
+        durationSec: Math.max(1, Number(meta?.durationSec || prevManifest?.durationSec) || 300),
+        language: String(meta?.language || prevManifest?.language || "en"),
+        languageLabel: meta?.languageLabel || prevManifest?.languageLabel,
+        category: (meta?.category || prevManifest?.category || "shorts") as CinemaCategory,
+        title: String(meta?.title || prevManifest?.title || "YouTube Video"),
+        channel: String(meta?.channel || prevManifest?.channel || "YouTube"),
+        thumbnailUrl: String(meta?.thumbnailUrl || prevManifest?.thumbnailUrl || ""),
+        playCount: Number(meta?.playCount || prevManifest?.playCount || 1),
+        updatedAt: now,
+        createdByUid: meta?.createdByUid || prevManifest?.createdByUid,
+      };
+      manifestMemory[cleanKey] = manifestEntry;
+
+      if (updatedCount > 0 && firestoreAdmin) {
+        const parentRef = firestoreAdmin.collection("cinema_videos").doc(cleanKey);
+        const commRef = firestoreAdmin.collection("cinema_community").doc(cleanKey);
+        const writes: Promise<any>[] = [
+          parentRef.set(
+            {
+              cacheStatus: status,
+              translatedLineCount: translatedCount,
+              totalLineCount,
+              updatedAt: now,
+            },
+            { merge: true }
+          ),
+          commRef.set(
+            {
+              cacheStatus: status,
+              translatedLineCount: translatedCount,
+              totalLineCount,
+              updatedAt: now,
+            },
+            { merge: true }
+          ),
+        ];
+        for (const cIdx of dirtyChunkIndices) {
+          writes.push(
+            parentRef
+              .collection("chunks")
+              .doc(String(cIdx))
+              .set(stripAiProofFromChunk(updatedChunksMap[cIdx]), { merge: true })
+          );
+        }
+        await Promise.all(writes);
+      }
+
+      return res.json({
+        ok: true,
+        updatedCount,
+        skippedAlreadyTranslatedCount,
+        rejectedCount,
+        chunks: updatedChunksMap,
+        manifestEntry,
+      });
+    } catch (err: any) {
+      console.error("[Cinema Community Merge AI Translations] Error:", err);
+      return res.status(500).json({ error: "ไม่สามารถอัปเดตคำแปลลงชุมชนได้ในขณะนี้ครับ" });
     }
   });
 }

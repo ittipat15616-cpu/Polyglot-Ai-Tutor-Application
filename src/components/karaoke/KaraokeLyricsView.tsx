@@ -364,11 +364,30 @@ export const KaraokeLyricsView: React.FC<KaraokeLyricsViewProps> = ({
               (lineTurn === 'A' && myRoleSlot === 'A') ||
               (lineTurn === 'B' && myRoleSlot === 'B'));
 
-          // Compute smooth 0..100% left-to-right karaoke sweep progress on active line
+          // Compute smooth 0..100% progress bar synced to the exact line-transition timestamp
+          // so the bar starts cleanly at 0% on activation and hits 100% right before switching to the next line
           let sweepPct = 0;
           if (isActive && line.timeSec >= 0) {
-            const dur = Math.max(0.6, line.endSec - line.timeSec);
-            sweepPct = Math.max(0, Math.min(100, ((effectiveTimeSec - line.timeSec) / dur) * 100));
+            const visualStartSec = Math.max(0, line.timeSec - 0.15);
+            let nextSwitchSec = -1;
+            for (let j = idx + 1; j < lines.length; j++) {
+              if (lines[j].timeSec > line.timeSec) {
+                nextSwitchSec = Math.max(visualStartSec + 0.35, lines[j].timeSec - 0.15);
+                break;
+              }
+            }
+            const fallbackEnd = Math.max(visualStartSec + 0.6, line.endSec);
+            const visualEndSec =
+              nextSwitchSec > visualStartSec
+                ? nextSwitchSec - fallbackEnd > 3.0
+                  ? fallbackEnd
+                  : nextSwitchSec
+                : fallbackEnd;
+            const dur = Math.max(0.35, visualEndSec - visualStartSec);
+            sweepPct = Math.max(
+              0,
+              Math.min(100, ((effectiveTimeSec - visualStartSec) / dur) * 100)
+            );
           }
 
           const lineHasWordSync = hasLineWordSync(line);
@@ -809,16 +828,19 @@ export const KaraokeLyricsView: React.FC<KaraokeLyricsViewProps> = ({
                 </div>
               </div>
 
-              {/* Smooth bottom progress sweep line for the currently singing line */}
+              {/* Silky-smooth GPU-accelerated 60fps bottom progress sweep line on a clear empty track */}
               {isActive && (
                 <div
-                  className={`w-full bg-white/80 rounded-full overflow-hidden ${
-                    isCompactLandscape ? 'mt-1 h-[3px]' : isLandscapeDense ? 'mt-1.5 h-1' : 'mt-2.5 h-1'
+                  className={`w-full bg-slate-200/85 rounded-full overflow-hidden ${
+                    isCompactLandscape ? 'mt-1 h-[3px]' : isLandscapeDense ? 'mt-1.5 h-1.5' : 'mt-2.5 h-1.5'
                   }`}
                 >
                   <div
-                    className={`h-full rounded-full transition-[width] duration-75 ease-linear ${accentBar}`}
-                    style={{ width: `${sweepPct}%` }}
+                    className={`h-full w-full rounded-full will-change-transform ${accentBar}`}
+                    style={{
+                      transform: `scaleX(${Math.max(0, Math.min(1, sweepPct / 100))})`,
+                      transformOrigin: 'left center',
+                    }}
                   />
                 </div>
               )}

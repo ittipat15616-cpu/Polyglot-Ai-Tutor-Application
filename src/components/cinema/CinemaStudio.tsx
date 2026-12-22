@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   FileUp,
+  Globe2,
   Hand,
   Loader2,
   Lock,
@@ -30,6 +31,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { auth } from '../../firebase';
+import { isAdminEmail } from '../../types/subscription';
 import {
   CINEMA_CHUNK_DURATION_SEC,
   CinemaBookmark,
@@ -53,17 +56,26 @@ import {
 import {
   alignReadingTokensToWordTimings,
   formatKaraokeTimestamp,
+  getKaraokeLanguageMeta,
+  isMainKaraokeLanguage,
   isMeaningfulLyricLine,
+  KARAOKE_LANGUAGE_OPTIONS,
+  normalizeCommunityLineText,
   parseKaraokeTimestampInput,
   tokenizeLineForWordSync,
 } from '../../utils/karaokeUtils';
 import {
   deleteCinemaBookmark,
+  deletePersonalCinemaOverride,
   explainCinemaWord,
   loadCinemaBookmarks,
+  mergeCinemaAiTranslationsToCommunity,
+  publishCinemaToCommunity,
   recordCinemaHistory,
   saveCinemaBookmark,
+  saveCinemaEditedChunks,
   saveLocalMp4ClipSummary,
+  savePersonalCinemaOverride,
   summarizeCinemaClip,
   transcribeCinemaAudioChunk,
   transcribeCinemaYouTubeChunk,
@@ -104,6 +116,10 @@ import ByokQuotaFallbackModal, { QuotaFallbackReason } from '../ByokQuotaFallbac
 
 interface CinemaStudioProps {
   session: CinemaVideoSession;
+  isCommunityPublished?: boolean;
+  communityCreatedByUid?: string;
+  communityBaseChunks?: Record<number, CinemaChunkData>;
+  onCommunityUpdated?: (manifestEntry?: CinemaCacheManifestEntry) => void;
   onBack: () => void;
   onSessionUpdated: (next: CinemaVideoSession, manifestEntry?: CinemaCacheManifestEntry) => void;
   onOpenLiveMic: () => void;
@@ -192,6 +208,10 @@ function tokenSweepProgress(nowSec: number, startSec: number, endSec: number): n
 
 const CinemaStudio: React.FC<CinemaStudioProps> = ({
   session: initialSession,
+  isCommunityPublished: initialCommunityPublished = false,
+  communityCreatedByUid: initialCommunityCreatedByUid,
+  communityBaseChunks: initialCommunityBaseChunks,
+  onCommunityUpdated,
   onBack,
   onSessionUpdated,
   onOpenLiveMic,
@@ -200,6 +220,29 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
 }) => {
   const [session, setSession] = useState<CinemaVideoSession>(initialSession);
   const [activeTab, setActiveTab] = useState<StudioTab>('dialogue');
+  const [isCommunityPublished, setIsCommunityPublished] = useState<boolean>(
+    Boolean(initialCommunityPublished)
+  );
+  const [communityCreatorUid, setCommunityCreatorUid] = useState<string | undefined>(
+    initialCommunityCreatedByUid
+  );
+  const [communityBaseChunks, setCommunityBaseChunks] = useState<Record<number, CinemaChunkData>>(
+    () => initialCommunityBaseChunks || initialSession.chunks
+  );
+  const [isPublishingCommunity, setIsPublishingCommunity] = useState(false);
+  const [isPushingAiTranslations, setIsPushingAiTranslations] = useState(false);
+  const [isResettingPersonal, setIsResettingPersonal] = useState(false);
+
+  const currentUid = auth.currentUser?.uid;
+  const isAdmin = isAdminEmail(auth.currentUser?.email);
+  const isCreatorOrAdmin = Boolean(
+    isAdmin ||
+      (!isCommunityPublished && !communityCreatorUid) ||
+      (currentUid && communityCreatorUid && currentUid === communityCreatorUid)
+  );
+  const canShareToCommunity = Boolean(
+    session.sourceType === 'youtube' && !session.curatedId && session.videoId
+  );
 
   // Playback state
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(initialSession.resumeTimeSec || 0);
@@ -369,6 +412,25 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
   const lastPausedLineIdRef = useRef<string | null>(null);
   const activeLineElRef = useRef<HTMLDivElement | null>(null);
   const lastHistorySaveRef = useRef<number>(0);
+
+  // High-precision monotonic clock interpolation refs (eliminates YouTube ~250ms stepping & freezes instantly on pause)
+  const clockAnchorVideoSecRef = useRef<number>(initialSession.resumeTimeSec || 0);
+  const clockAnchorPerfMsRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
+  const lastRawYtSecRef = useRef<number>(initialSession.resumeTimeSec || 0);
+  const lastEmittedTimeRef = useRef<number>(initialSession.resumeTimeSec || 0);
+  const playbackRateRef = useRef<number>(1);
+  const wasPlayingRef = useRef<boolean>(false);
+
+  const resetClockAnchor = useCallback((sec: number) => {
+    const safeSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    clockAnchorVideoSecRef.current = safeSec;
+    clockAnchorPerfMsRef.current =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    lastRawYtSecRef.current = safeSec;
+    lastEmittedTimeRef.current = safeSec;
+  }, []);
 
   // Sync external session updates
   useEffect(() => {
@@ -694,6 +756,7 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
       if (!preserveSegmentStop) {
         segmentStopRef.current = null;
       }
+      resetClockAnchor(clamped);
       setCurrentTimeSec(clamped);
       lastPausedLineIdRef.current = null;
       if (session.sourceType === 'youtube' && ytPlayerRef.current?.seekTo) {
@@ -704,18 +767,21 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
         if (autoPlay) htmlVideoRef.current.play().catch(() => {});
       }
     },
-    [session.sourceType, session.durationSec]
+    [session.sourceType, session.durationSec, resetClockAnchor]
   );
 
   const getPreciseTimeSec = useCallback((): number => {
     if (session.sourceType === 'youtube' && ytPlayerRef.current?.getCurrentTime) {
+      if (wasPlayingRef.current) {
+        return lastEmittedTimeRef.current;
+      }
       const t = Number(ytPlayerRef.current.getCurrentTime());
       if (Number.isFinite(t) && t >= 0) return t;
     } else if (session.sourceType === 'local_mp4' && htmlVideoRef.current) {
       const t = Number(htmlVideoRef.current.currentTime);
       if (Number.isFinite(t) && t >= 0) return t;
     }
-    return currentTimeSec;
+    return lastEmittedTimeRef.current || currentTimeSec;
   }, [session.sourceType, currentTimeSec]);
 
   const togglePlayPause = useCallback(() => {
@@ -740,14 +806,17 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
 
   const applyPlaybackRate = useCallback(
     (rate: number) => {
-      setPlaybackRate(rate);
+      const safeRate = rate > 0 ? rate : 1;
+      resetClockAnchor(lastEmittedTimeRef.current);
+      playbackRateRef.current = safeRate;
+      setPlaybackRate(safeRate);
       if (session.sourceType === 'youtube' && ytPlayerRef.current?.setPlaybackRate) {
-        ytPlayerRef.current.setPlaybackRate(rate);
+        ytPlayerRef.current.setPlaybackRate(safeRate);
       } else if (session.sourceType === 'local_mp4' && htmlVideoRef.current) {
-        htmlVideoRef.current.playbackRate = rate;
+        htmlVideoRef.current.playbackRate = safeRate;
       }
     },
-    [session.sourceType]
+    [session.sourceType, resetClockAnchor]
   );
 
   // Precision segment playback for Dictation, Cloze, and Guided Shadowing
@@ -813,7 +882,21 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
             },
             onStateChange: (ev: any) => {
               if (destroyed) return;
-              setIsPlaying(ev.data === 1);
+              const playing = ev.data === 1;
+              setIsPlaying(playing);
+              wasPlayingRef.current = playing;
+              try {
+                const rawSec = Number(ev.target.getCurrentTime?.());
+                if (Number.isFinite(rawSec) && rawSec >= 0) {
+                  // When pausing, avoid tiny backwards visual jump if rawSec is within 0.25s of last emitted time
+                  const frozenSec =
+                    !playing && Math.abs(rawSec - lastEmittedTimeRef.current) < 0.25
+                      ? lastEmittedTimeRef.current
+                      : rawSec;
+                  resetClockAnchor(frozenSec);
+                  setCurrentTimeSec(frozenSec);
+                }
+              } catch {}
             },
           },
         });
@@ -827,24 +910,89 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
       } catch {}
       ytPlayerRef.current = null;
     };
-  }, [session.sourceType, session.videoId, ytContainerId]);
+  }, [session.sourceType, session.videoId, ytContainerId, resetClockAnchor]);
 
-  // 60fps Sync Loop + Auto-Pause + Loop Line + A-B Loop + Periodic Resume History Save
+  // 60fps Smooth Monotonic Sync Loop + Auto-Pause + Loop Line + A-B Loop + Periodic Resume History Save
   useEffect(() => {
     const tick = () => {
-      let t = currentTimeSec;
-      let playingNow = isPlaying;
+      const perfNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      let t = lastEmittedTimeRef.current;
+      let playingNow = wasPlayingRef.current;
 
       if (session.sourceType === 'youtube' && ytPlayerRef.current?.getCurrentTime) {
-        const ytTime = Number(ytPlayerRef.current.getCurrentTime());
-        if (Number.isFinite(ytTime)) t = ytTime;
-        playingNow = ytPlayerRef.current.getPlayerState?.() === 1;
+        const rawYt = Number(ytPlayerRef.current.getCurrentTime());
+        const ytState = ytPlayerRef.current.getPlayerState?.();
+        playingNow = ytState === 1;
+
+        if (Number.isFinite(rawYt) && rawYt >= 0) {
+          if (!playingNow) {
+            // Video paused/buffering -> freeze immediately (only snap if user scrubbed slider while paused)
+            if (wasPlayingRef.current) {
+              const frozen =
+                Math.abs(rawYt - lastEmittedTimeRef.current) < 0.25
+                  ? lastEmittedTimeRef.current
+                  : rawYt;
+              resetClockAnchor(frozen);
+              t = frozen;
+            } else if (Math.abs(rawYt - lastRawYtSecRef.current) > 0.08) {
+              resetClockAnchor(rawYt);
+              t = rawYt;
+            } else {
+              t = lastEmittedTimeRef.current;
+            }
+          } else {
+            // Playing -> smooth 60fps monotonic extrapolation between YouTube's stepped ~250ms ticks
+            if (!wasPlayingRef.current) {
+              const resumeBase =
+                Math.abs(rawYt - lastEmittedTimeRef.current) < 0.25
+                  ? lastEmittedTimeRef.current
+                  : rawYt;
+              clockAnchorVideoSecRef.current = resumeBase;
+              clockAnchorPerfMsRef.current = perfNow;
+              lastRawYtSecRef.current = rawYt;
+              lastEmittedTimeRef.current = resumeBase;
+              t = resumeBase;
+            } else {
+              const rate = playbackRateRef.current || 1;
+              const elapsedSec = Math.max(0, (perfNow - clockAnchorPerfMsRef.current) / 1000);
+              const predicted = clockAnchorVideoSecRef.current + elapsedSec * rate;
+              const ytTicked = Math.abs(rawYt - lastRawYtSecRef.current) > 0.001;
+              const drift = rawYt - predicted;
+
+              if (Math.abs(drift) > 0.45) {
+                // Seek or buffer stall -> snap cleanly to YouTube truth
+                clockAnchorVideoSecRef.current = rawYt;
+                clockAnchorPerfMsRef.current = perfNow;
+                lastRawYtSecRef.current = rawYt;
+                lastEmittedTimeRef.current = rawYt;
+                t = rawYt;
+              } else if (ytTicked) {
+                // Gently blend forward without EVER moving backwards
+                const blended = Math.max(lastEmittedTimeRef.current, predicted + drift * 0.25);
+                clockAnchorVideoSecRef.current = blended;
+                clockAnchorPerfMsRef.current = perfNow;
+                lastRawYtSecRef.current = rawYt;
+                lastEmittedTimeRef.current = blended;
+                t = blended;
+              } else {
+                const maxAhead = rawYt + 0.45 * Math.max(1, rate);
+                const nextT = Math.max(lastEmittedTimeRef.current, Math.min(predicted, maxAhead));
+                lastEmittedTimeRef.current = nextT;
+                t = nextT;
+              }
+            }
+          }
+        }
+        wasPlayingRef.current = playingNow;
       } else if (session.sourceType === 'local_mp4' && htmlVideoRef.current) {
-        t = htmlVideoRef.current.currentTime || 0;
+        const videoTime = htmlVideoRef.current.currentTime || 0;
         playingNow = !htmlVideoRef.current.paused;
+        wasPlayingRef.current = playingNow;
+        lastEmittedTimeRef.current = videoTime;
+        t = videoTime;
       }
 
-      setCurrentTimeSec(t);
+      setCurrentTimeSec((prev) => (Math.abs(prev - t) > 0.0005 ? t : prev));
 
       // Handle A-B loop
       if (playingNow && abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a + 0.5) {
@@ -1101,16 +1249,134 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
       new Set([...baseSession.cachedChunkIndices, ...Object.keys(nextChunks).map(Number)])
     ).sort((a, b) => a - b);
 
+    // Compute live real-time translation coverage across all cached + remaining raw lines
+    const allMergedLines: CinemaLine[] = [];
+    for (const idx of nextIndices) {
+      const ch = nextChunks[idx];
+      if (ch?.lines?.length) allMergedLines.push(...ch.lines);
+    }
+    const hasNonDash = (v?: string) => {
+      const s = String(v || '').trim();
+      return s.length > 0 && !/^[-–—.…\s]+$/.test(s);
+    };
+    const translatedKeys = new Set(
+      allMergedLines
+        .filter((l) => hasNonDash(l.thaiTranslation))
+        .map((l) => `${Math.round((l.startSec || 0) * 2)}_${normKey(l.text)}`)
+    );
+    const remainingRawCount = Object.values(baseSession.rawCaptionsByChunk || {})
+      .flat()
+      .filter((r) => {
+        if (!isMeaningfulLyricLine(r.text)) return false;
+        const rk = `${Math.round((r.startSec || 0) * 2)}_${normKey(r.text)}`;
+        return !translatedKeys.has(rk);
+      }).length;
+    const meaningfulCachedLines = allMergedLines.filter((l) => isMeaningfulLyricLine(l.text));
+    const translatedCachedCount = meaningfulCachedLines.filter((l) =>
+      hasNonDash(l.thaiTranslation)
+    ).length;
+    const totalMeaningfulCount = meaningfulCachedLines.length + remainingRawCount;
+    const isAllTranslated =
+      totalMeaningfulCount > 0 &&
+      remainingRawCount === 0 &&
+      translatedCachedCount >= meaningfulCachedLines.length;
+    const nextCacheStatus: CinemaVideoSession['cacheStatus'] =
+      isAllTranslated || nextIndices.length >= totalChunksSafe
+        ? 'complete'
+        : nextIndices.length > 0
+        ? 'partial'
+        : 'uncached';
+
     const nextSession: CinemaVideoSession = {
       ...baseSession,
       chunks: nextChunks,
       cachedChunkIndices: nextIndices,
-      cacheStatus: nextIndices.length >= totalChunksSafe ? 'complete' : 'partial',
+      cacheStatus: nextCacheStatus,
       hasCaptions: true,
+      hasPersonalOverride: isCommunityPublished ? true : baseSession.hasPersonalOverride,
       updatedAt: now,
     };
+
+    const manifestStatus: 'complete' | 'partial' =
+      nextCacheStatus === 'complete' ? 'complete' : 'partial';
+
+    let liveManifestEntry: CinemaCacheManifestEntry | undefined = manifestEntry
+      ? {
+          ...manifestEntry,
+          cachedChunkIndices: nextIndices,
+          totalChunks: totalChunksSafe,
+          translatedLineCount: translatedCachedCount,
+          totalLineCount: totalMeaningfulCount,
+          status: manifestStatus,
+          updatedAt: now,
+        }
+      : {
+          videoKey: baseSession.videoKey,
+          videoId: baseSession.videoId,
+          curatedId: baseSession.curatedId,
+          title: baseSession.title,
+          channel: baseSession.channel,
+          language: baseSession.language,
+          durationSec: baseSession.durationSec,
+          cachedChunkIndices: nextIndices,
+          totalChunks: totalChunksSafe,
+          translatedLineCount: translatedCachedCount,
+          totalLineCount: totalMeaningfulCount,
+          status: manifestStatus,
+          updatedAt: now,
+        };
+
+    // Route persistence strictly:
+    // - Published Community clips save user's session to their cloud personal override (users/{uid}/cinema_overrides/{videoKey})
+    //   and NEVER mutate Community until the user explicitly clicks "อัปเดตคำแปลลงชุมชน" (AI-only) or Creator clicks "อัปเดตเนื้อหาลงชุมชน".
+    // - Unpublished YouTube clips cache to global cinema_videos when fully translated (not published to cinema_community).
+    if (baseSession.sourceType === 'youtube') {
+      if (isCommunityPublished) {
+        await savePersonalCinemaOverride({
+          videoKey: baseSession.videoKey,
+          videoId: baseSession.videoId,
+          curatedId: baseSession.curatedId,
+          title: baseSession.title,
+          channel: baseSession.channel,
+          language: baseSession.language,
+          languageLabel: baseSession.languageLabel,
+          category: baseSession.category,
+          thumbnailUrl: baseSession.thumbnailUrl,
+          durationSec: baseSession.durationSec,
+          totalChunks: totalChunksSafe,
+          chunks: nextChunks,
+        }).catch(() => {});
+        liveManifestEntry = undefined;
+      } else if (isAllTranslated && isCreatorOrAdmin) {
+        try {
+          const persisted = await saveCinemaEditedChunks({
+            videoKey: baseSession.videoKey,
+            videoId: baseSession.videoId,
+            curatedId: baseSession.curatedId,
+            title: baseSession.title,
+            channel: baseSession.channel,
+            language: baseSession.language,
+            languageLabel: baseSession.languageLabel,
+            category: baseSession.category,
+            thumbnailUrl: baseSession.thumbnailUrl,
+            durationSec: baseSession.durationSec,
+            totalChunks: totalChunksSafe,
+            chunks: Object.values(nextChunks),
+            translatedLineCount: translatedCachedCount,
+            totalLineCount: totalMeaningfulCount,
+            isAllTranslated: true,
+          });
+          if (persisted?.manifestEntry) {
+            liveManifestEntry = persisted.manifestEntry;
+          }
+        } catch {
+          // Non-fatal: local IndexedDB & session state already updated
+        }
+      }
+    }
+
     setSession(nextSession);
-    onSessionUpdated(nextSession, manifestEntry);
+    onSessionUpdated(nextSession, liveManifestEntry);
     return nextSession;
   };
 
@@ -1189,23 +1455,110 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
     }
 
     const nextIndices = Object.keys(nextChunks).map(Number).sort((a, b) => a - b);
+
+    // Compute accurate real-time translation status across all meaningful lines
+    const hasNonDash = (v?: string) => {
+      const s = String(v || '').trim();
+      return s.length > 0 && !/^[-–—.…\s]+$/.test(s);
+    };
+    const meaningfulSorted = sorted.filter((l) => isMeaningfulLyricLine(l.text));
+    const translatedSortedCount = meaningfulSorted.filter((l) =>
+      hasNonDash(l.thaiTranslation)
+    ).length;
+    const isAllTranslated =
+      meaningfulSorted.length > 0 && translatedSortedCount >= meaningfulSorted.length;
+    const nextCacheStatus: CinemaVideoSession['cacheStatus'] =
+      isAllTranslated || nextIndices.length >= totalChunksSafe
+        ? 'complete'
+        : nextIndices.length > 0
+        ? 'partial'
+        : 'uncached';
+
     // Clear rawCaptionsByChunk so deleted, edited, or translated lines NEVER resurrect duplicate raw lines
     const nextSession: CinemaVideoSession = {
       ...base,
       chunks: nextChunks,
       rawCaptionsByChunk: {},
       cachedChunkIndices: nextIndices,
-      cacheStatus:
-        nextIndices.length >= totalChunksSafe
-          ? 'complete'
-          : nextIndices.length > 0
-          ? 'partial'
-          : 'uncached',
+      cacheStatus: nextCacheStatus,
       hasCaptions: sorted.length > 0,
+      hasPersonalOverride:
+        base.sourceType === 'youtube' ? true : base.hasPersonalOverride,
       updatedAt: now,
     };
+
+    const manifestStatus: 'complete' | 'partial' =
+      nextCacheStatus === 'complete' ? 'complete' : 'partial';
+
+    let liveManifestEntry: CinemaCacheManifestEntry | undefined =
+      !isCommunityPublished && nextIndices.length > 0
+        ? {
+            videoKey: base.videoKey,
+            videoId: base.videoId,
+            curatedId: base.curatedId,
+            title: base.title,
+            channel: base.channel,
+            language: base.language,
+            durationSec: base.durationSec,
+            cachedChunkIndices: nextIndices,
+            totalChunks: totalChunksSafe,
+            translatedLineCount: translatedSortedCount,
+            totalLineCount: meaningfulSorted.length,
+            status: manifestStatus,
+            updatedAt: now,
+          }
+        : undefined;
+
+    // Persist edits cleanly:
+    // - Always save user's cloud personal override (users/{uid}/cinema_overrides/{videoKey}) so edits sync across devices!
+    // - Only write to global cinema_videos when the clip is NOT yet published to Community (and user is creator/admin);
+    //   published Community clips are NEVER mutated by manual edits unless Creator/Admin clicks "อัปเดตเนื้อหาลงชุมชน".
+    if (base.sourceType === 'youtube' && Object.keys(nextChunks).length > 0) {
+      await savePersonalCinemaOverride({
+        videoKey: base.videoKey,
+        videoId: base.videoId,
+        curatedId: base.curatedId,
+        title: base.title,
+        channel: base.channel,
+        language: base.language,
+        languageLabel: base.languageLabel,
+        category: base.category,
+        thumbnailUrl: base.thumbnailUrl,
+        durationSec: base.durationSec,
+        totalChunks: totalChunksSafe,
+        chunks: nextChunks,
+      }).catch(() => {});
+
+      if (!isCommunityPublished && isCreatorOrAdmin) {
+        try {
+          const persisted = await saveCinemaEditedChunks({
+            videoKey: base.videoKey,
+            videoId: base.videoId,
+            curatedId: base.curatedId,
+            title: base.title,
+            channel: base.channel,
+            language: base.language,
+            languageLabel: base.languageLabel,
+            category: base.category,
+            thumbnailUrl: base.thumbnailUrl,
+            durationSec: base.durationSec,
+            totalChunks: totalChunksSafe,
+            chunks: Object.values(nextChunks),
+            translatedLineCount: translatedSortedCount,
+            totalLineCount: meaningfulSorted.length,
+            isAllTranslated,
+          });
+          if (persisted?.manifestEntry) {
+            liveManifestEntry = persisted.manifestEntry;
+          }
+        } catch {
+          // Non-fatal: cloud personal override & local IndexedDB already persisted
+        }
+      }
+    }
+
     setSession(nextSession);
-    onSessionUpdated(nextSession);
+    onSessionUpdated(nextSession, liveManifestEntry);
     if (options?.switchToDialogue) {
       setActiveTab('dialogue');
     }
@@ -1364,6 +1717,7 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
             pinyin: tr.pinyin || orig.pinyin,
             thaiTranslation: tr.thaiTranslation || orig.thaiTranslation,
             slangNote: tr.slangNote || orig.slangNote,
+            aiProof: tr.aiProof || orig.aiProof,
           });
         });
 
@@ -1512,6 +1866,8 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
         reading: trimmedReading || undefined,
         pinyin: session.language === 'zh' ? trimmedReading || undefined : l.pinyin,
         thaiTranslation: trimmedThai,
+        // Manual edits invalidate any prior AI translation proof so manual text can never be pushed via AI-only merge
+        aiProof: undefined,
         // Clear stale word timings if text was edited so sweep timing recalculates cleanly
         words: textChanged ? undefined : l.words,
       };
@@ -1651,7 +2007,7 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
           rawLines: pack,
           sourceMethod,
           useByokQuota: mode === 'byok_free',
-          skipGlobalCache: workingSession.sourceType === 'local_mp4',
+          skipGlobalCache: workingSession.sourceType === 'local_mp4' || isCommunityPublished,
         });
 
         if (mode === 'byok_free' && !res.cached && !res.byokUsage) {
@@ -2050,19 +2406,33 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
   // Instant FREE One-Tap Word Dictionary + SRS Save + Optional AI Scene Deep Dive
   // =========================================================================
 
+  const getBcp47ForCinemaLang = (lang: string): string => {
+    const code = String(lang || '').trim().toLowerCase();
+    const map: Record<string, string> = {
+      zh: 'zh-CN',
+      ja: 'ja-JP',
+      ko: 'ko-KR',
+      fr: 'fr-FR',
+      es: 'es-ES',
+      de: 'de-DE',
+      vi: 'vi-VN',
+      id: 'id-ID',
+      it: 'it-IT',
+      pt: 'pt-BR',
+      ru: 'ru-RU',
+      hi: 'hi-IN',
+      th: 'th-TH',
+      en: 'en-US',
+    };
+    return map[code] || 'en-US';
+  };
+
   const speakWordTts = (text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang =
-        session.language === 'zh'
-          ? 'zh-CN'
-          : session.language === 'ja'
-          ? 'ja-JP'
-          : session.language === 'ko'
-          ? 'ko-KR'
-          : 'en-US';
+      utter.lang = getBcp47ForCinemaLang(session.language);
       utter.rate = 0.9;
       window.speechSynthesis.speak(utter);
     } catch {}
@@ -2183,6 +2553,7 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
         lineText: targetLine.text,
         language: session.language,
         title: session.title,
+        videoKey: session.videoKey,
         paidWithCredits,
       });
       setWordInspector((prev) =>
@@ -2432,7 +2803,7 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
     } catch {}
 
     const rec = new SpeechRec();
-    rec.lang = session.language === 'zh' ? 'zh-CN' : session.language === 'ja' ? 'ja-JP' : session.language === 'ko' ? 'ko-KR' : 'en-US';
+    rec.lang = getBcp47ForCinemaLang(session.language);
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     speechRecRef.current = rec;
@@ -2459,6 +2830,250 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
     [session.totalChunks]
   );
 
+  const meaningfulUnifiedCount = useMemo(
+    () => unifiedLines.filter((l) => isMeaningfulLyricLine(l.text || '')).length,
+    [unifiedLines]
+  );
+
+  const communityTranslatedNormSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const ch of Object.values(communityBaseChunks || {})) {
+      for (const l of ch?.lines || []) {
+        const norm = normalizeCommunityLineText(l.text || '');
+        const th = String(l.thaiTranslation || '').trim();
+        if (norm && th && !/^[-–—.…\s]+$/.test(th)) {
+          set.add(norm);
+        }
+      }
+    }
+    return set;
+  }, [communityBaseChunks]);
+
+  const pushableAiTranslations = useMemo(() => {
+    if (!isCommunityPublished || !canShareToCommunity) return [];
+    const seen = new Set<string>();
+    const list: Array<{
+      chunkIndex: number;
+      originalText: string;
+      thaiTranslation: string;
+      reading?: string;
+      pinyin?: string;
+      slangNote?: string;
+      aiProof: string;
+    }> = [];
+    for (const [k, ch] of Object.entries(session.chunks || {})) {
+      const chunkIndex = Number(k);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || !ch?.lines?.length) continue;
+      for (const line of ch.lines) {
+        const aiProof = typeof line.aiProof === 'string' ? line.aiProof.trim() : '';
+        const thaiTranslation = String(line.thaiTranslation || '').trim();
+        const norm = normalizeCommunityLineText(line.text || '');
+        if (!aiProof || !thaiTranslation || !norm) continue;
+        if (communityTranslatedNormSet.has(norm) || seen.has(norm)) continue;
+        seen.add(norm);
+        list.push({
+          chunkIndex,
+          originalText: line.text,
+          thaiTranslation,
+          reading: line.reading,
+          pinyin: line.pinyin,
+          slangNote: line.slangNote,
+          aiProof,
+        });
+      }
+    }
+    return list;
+  }, [isCommunityPublished, canShareToCommunity, session.chunks, communityTranslatedNormSet]);
+
+  const handlePublishCinemaToCommunity = async () => {
+    if (!canShareToCommunity || !session.videoId) return;
+    if (meaningfulUnifiedCount < 1) {
+      setStudioNotice({
+        type: 'info',
+        text: 'ต้องมีบทพูด/ซับไตเติลอย่างน้อย 1 ท่อนก่อนแชร์ลงชุมชนครับ (กด "ใส่ซับ / ซิงค์เวลา" เพื่อวางบทพูดได้เลย)',
+      });
+      return;
+    }
+
+    setIsPublishingCommunity(true);
+    setStudioNotice(null);
+    try {
+      const now = Date.now();
+      const totalChunksSafe = Math.max(1, session.totalChunks);
+      const bucketMap: Record<number, CinemaChunkData> = {};
+
+      for (const line of unifiedLines) {
+        const bIdx = Math.max(
+          0,
+          Math.min(totalChunksSafe - 1, Math.floor((line.startSec || 0) / CINEMA_CHUNK_DURATION_SEC))
+        );
+        if (!bucketMap[bIdx]) {
+          const existing = session.chunks[bIdx];
+          const bStart = bIdx * CINEMA_CHUNK_DURATION_SEC;
+          const bEnd = Math.min(
+            Math.max(bStart + 10, session.durationSec || bStart + 300),
+            bStart + CINEMA_CHUNK_DURATION_SEC
+          );
+          bucketMap[bIdx] = {
+            chunkIndex: bIdx,
+            startSec: bStart,
+            endSec: bEnd,
+            lines: [],
+            keyExpressions: existing?.keyExpressions || [],
+            sourceMethod: existing?.sourceMethod || 'youtube_cc',
+            cachedAt: existing?.cachedAt || now,
+            updatedAt: now,
+          };
+        }
+        bucketMap[bIdx].lines.push(line);
+      }
+
+      const chunksToPublish = Object.values(bucketMap)
+        .sort((a, b) => a.chunkIndex - b.chunkIndex)
+        .map((ch) => ({
+          ...ch,
+          lines: ch.lines
+            .sort((a, b) => a.startSec - b.startSec)
+            .map((l, idx) => ({ ...l, index: idx })),
+        }));
+
+      const res = await publishCinemaToCommunity({
+        videoKey: session.videoKey,
+        videoId: session.videoId,
+        title: session.title,
+        channel: session.channel,
+        language: session.language,
+        languageLabel: session.languageLabel,
+        category: session.category,
+        thumbnailUrl: session.thumbnailUrl,
+        durationSec: session.durationSec,
+        totalChunks: totalChunksSafe,
+        chunks: chunksToPublish,
+      });
+
+      if (!res.ok) {
+        setStudioNotice({
+          type: 'error',
+          text: res.error || 'ไม่สามารถแชร์คลิปลงชุมชนได้',
+        });
+        return;
+      }
+
+      const publishedChunksMap: Record<number, CinemaChunkData> = {};
+      for (const ch of chunksToPublish) {
+        publishedChunksMap[ch.chunkIndex] = ch;
+      }
+      const nextSession: CinemaVideoSession = {
+        ...session,
+        chunks: publishedChunksMap,
+        cachedChunkIndices: Object.keys(publishedChunksMap)
+          .map(Number)
+          .sort((a, b) => a - b),
+        hasPersonalOverride: false,
+        updatedAt: now,
+      };
+      await deletePersonalCinemaOverride(session.videoKey).catch(() => {});
+      setIsCommunityPublished(true);
+      setCommunityCreatorUid(res.createdByUid || currentUid);
+      setCommunityBaseChunks(publishedChunksMap);
+      setSession(nextSession);
+      onSessionUpdated(nextSession, res.manifestEntry);
+      onCommunityUpdated?.(res.manifestEntry);
+      setStudioNotice({
+        type: 'success',
+        text: isCommunityPublished
+          ? 'อัปเดตเนื้อหาและเวลาของคลิปนี้ลงหน้าชุมชนเรียบร้อยแล้วครับ!'
+          : 'แชร์คลิปนี้ลงหน้าชุมชนเรียบร้อยแล้ว! เพื่อนๆ สามารถเปิดดูและช่วยแปลเพิ่มเติมด้วย AI ได้เลยครับ',
+      });
+    } finally {
+      setIsPublishingCommunity(false);
+    }
+  };
+
+  const handlePushAiTranslationsToCommunity = async () => {
+    if (!isCommunityPublished || pushableAiTranslations.length === 0) return;
+    setIsPushingAiTranslations(true);
+    setStudioNotice(null);
+    try {
+      const res = await mergeCinemaAiTranslationsToCommunity({
+        videoKey: session.videoKey,
+        translations: pushableAiTranslations,
+      });
+      if (!res.ok) {
+        setStudioNotice({
+          type: 'error',
+          text: res.error || 'ไม่สามารถอัปเดตคำแปลลงชุมชนได้',
+        });
+        return;
+      }
+
+      const pushedNorms = new Set(
+        pushableAiTranslations.map((t) => normalizeCommunityLineText(t.originalText))
+      );
+      if (res.chunks) {
+        setCommunityBaseChunks(res.chunks);
+      }
+      // Clear aiProof on pushed lines so the button accurately resets to 0
+      const cleanedChunks: Record<number, CinemaChunkData> = {};
+      for (const [k, ch] of Object.entries(session.chunks || {})) {
+        const idx = Number(k);
+        if (!ch) continue;
+        cleanedChunks[idx] = {
+          ...ch,
+          lines: (ch.lines || []).map((l) =>
+            pushedNorms.has(normalizeCommunityLineText(l.text || ''))
+              ? { ...l, aiProof: undefined }
+              : l
+          ),
+        };
+      }
+      const nextSession: CinemaVideoSession = {
+        ...session,
+        chunks: cleanedChunks,
+        updatedAt: Date.now(),
+      };
+      setSession(nextSession);
+      onSessionUpdated(nextSession, res.manifestEntry);
+      onCommunityUpdated?.(res.manifestEntry);
+      setStudioNotice({
+        type: 'success',
+        text:
+          res.addedCount > 0
+            ? `อัปเดตคำแปล AI ลงชุมชนเพิ่ม +${res.addedCount} ท่อนเรียบร้อยแล้วครับ (เติมเฉพาะท่อนที่ยังไม่มีคำแปล ไม่ทับของเดิมและไม่เปลี่ยนเวลา/เนื้อร้องของชุมชน)`
+            : 'ท่อนที่เลือกมีคำแปลในชุมชนครบอยู่แล้วครับ (ไม่ทับของเดิม)',
+      });
+    } finally {
+      setIsPushingAiTranslations(false);
+    }
+  };
+
+  const handleResetToCommunityVersion = async () => {
+    if (!isCommunityPublished) return;
+    setIsResettingPersonal(true);
+    try {
+      await deletePersonalCinemaOverride(session.videoKey);
+      const nextIndices = Object.keys(communityBaseChunks)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 0)
+        .sort((a, b) => a - b);
+      const nextSession: CinemaVideoSession = {
+        ...session,
+        chunks: communityBaseChunks,
+        cachedChunkIndices: nextIndices,
+        hasPersonalOverride: false,
+        updatedAt: Date.now(),
+      };
+      setSession(nextSession);
+      onSessionUpdated(nextSession);
+      setStudioNotice({
+        type: 'info',
+        text: 'รีเซ็ตกลับเป็นเวอร์ชันชุมชนเรียบร้อยแล้วครับ',
+      });
+    } finally {
+      setIsResettingPersonal(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-4">
       {/* Compact Top Bar */}
@@ -2480,6 +3095,44 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
               <span className="truncate max-w-[180px]">{session.channel}</span>
               <span>·</span>
               <span>{formatTimeMMSS(session.durationSec)}</span>
+              {!session.curatedId && (!isCommunityPublished || isCreatorOrAdmin) ? (
+                <>
+                  <span>·</span>
+                  <select
+                    aria-label="ภาษาของคลิป"
+                    value={session.language}
+                    onChange={(e) => {
+                      const nextLang = e.target.value;
+                      const nextMeta = getKaraokeLanguageMeta(nextLang);
+                      const nextSession: CinemaVideoSession = {
+                        ...session,
+                        language: nextLang,
+                        languageLabel:
+                          nextLang === 'other'
+                            ? session.languageLabel || nextMeta.labelTh
+                            : undefined,
+                        updatedAt: Date.now(),
+                      };
+                      setSession(nextSession);
+                      onSessionUpdated(nextSession);
+                    }}
+                    className="bg-transparent border border-slate-200 hover:border-slate-300 rounded-md px-1.5 py-0.5 text-[11px] font-bold text-slate-700 focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    {KARAOKE_LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        ภาษา{opt.labelTh}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : !isMainKaraokeLanguage(session.language) ? (
+                <>
+                  <span>·</span>
+                  <span className="text-teal-700 font-bold">
+                    ภาษา{getKaraokeLanguageMeta(session.language, session.languageLabel).labelTh}
+                  </span>
+                </>
+              ) : null}
               <span>·</span>
               {isChunkedAiAudioMode ? (
                 session.cacheStatus === 'complete' ? (
@@ -2514,19 +3167,108 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab((cur) => (cur === 'editor' ? 'dialogue' : 'editor'))}
-          className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-            activeTab === 'editor'
-              ? 'bg-sky-600 border-sky-600 text-white'
-              : 'bg-white border-slate-200 hover:border-sky-400 text-slate-700'
-          }`}
-        >
-          <SlidersHorizontal size={15} />
-          <span>{activeTab === 'editor' ? 'กลับหน้าบทพูด' : 'ใส่ซับ / ซิงค์เวลา'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canShareToCommunity && (
+            <>
+              {!isCommunityPublished ? (
+                <button
+                  type="button"
+                  disabled={isPublishingCommunity || meaningfulUnifiedCount < 1}
+                  onClick={() => void handlePublishCinemaToCommunity()}
+                  title={
+                    meaningfulUnifiedCount < 1
+                      ? 'ต้องมีบทพูดอย่างน้อย 1 ท่อนก่อนแชร์ลงชุมชน'
+                      : 'แชร์คลิปนี้ลงหน้าชุมชน (ไม่ว่าแปลแล้วหรือยังไม่แปล)'
+                  }
+                  className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isPublishingCommunity ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Globe2 size={15} />
+                  )}
+                  <span>แชร์ลงชุมชน</span>
+                </button>
+              ) : isCreatorOrAdmin ? (
+                <button
+                  type="button"
+                  disabled={isPublishingCommunity || meaningfulUnifiedCount < 1}
+                  onClick={() => void handlePublishCinemaToCommunity()}
+                  title="เจ้าของคลิปเดิมหรือ Admin สามารถอัปเดตเนื้อหา/เวลาลงชุมชนได้"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isPublishingCommunity ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Globe2 size={15} />
+                  )}
+                  <span>อัปเดตเนื้อหาลงชุมชน</span>
+                </button>
+              ) : (
+                <span className="min-h-[38px] px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold inline-flex items-center gap-1.5">
+                  <Globe2 size={14} />
+                  <span>อยู่ในชุมชนแล้ว</span>
+                </span>
+              )}
+
+              {isCommunityPublished && pushableAiTranslations.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isPushingAiTranslations}
+                  onClick={() => void handlePushAiTranslationsToCommunity()}
+                  title="เติมเฉพาะคำแปลที่แปลด้วย AI ของระบบในท่อนที่ชุมชนยังไม่มีคำแปล (ไม่ทับของเดิมและไม่แก้เวลา/เนื้อ)"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                >
+                  {isPushingAiTranslations ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={14} />
+                  )}
+                  <span>อัปเดตคำแปลลงชุมชน (+{pushableAiTranslations.length} ท่อน)</span>
+                </button>
+              )}
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setActiveTab((cur) => (cur === 'editor' ? 'dialogue' : 'editor'))}
+            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+              activeTab === 'editor'
+                ? 'bg-sky-600 border-sky-600 text-white'
+                : 'bg-white border-slate-200 hover:border-sky-400 text-slate-700'
+            }`}
+          >
+            <SlidersHorizontal size={15} />
+            <span>{activeTab === 'editor' ? 'กลับหน้าบทพูด' : 'ใส่ซับ / ซิงค์เวลา'}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Personal Cloud Override Banner (keeps personal edits synced across devices without affecting Community) */}
+      {session.hasPersonalOverride && isCommunityPublished && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-900">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock size={14} className="shrink-0 text-amber-600" />
+            <span className="font-semibold">
+              กำลังแสดงเวอร์ชันส่วนตัวในบัญชีของคุณ (ซิงค์เปิดได้ทุกเครื่อง · การแก้เวลา/เนื้อส่วนตัวจะไม่กระทบชุมชน)
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isResettingPersonal}
+            onClick={() => void handleResetToCommunityVersion()}
+            className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+          >
+            {isResettingPersonal ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <RotateCcw size={12} />
+            )}
+            <span>รีเซ็ตกลับเป็นเวอร์ชันชุมชน</span>
+          </button>
+        </div>
+      )}
 
       {/* Studio Notification Strip */}
       {studioNotice && (
@@ -3208,6 +3950,25 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
                       const incompleteInfo = cinemaTranslationAnalysis.incompleteById.get(line.id);
                       const isTranslatingThisLine = translatingLineIds.has(line.id);
                       const { wordTimings, readingTimings } = buildLineTokenTimings(line, session.language);
+                      // Compute silky 0..100% progress bar synced to exact line transition timestamp
+                      let lineSweepPct = 0;
+                      if (isActive) {
+                        const nextLine = displayLines[lineIdx + 1];
+                        const visualStart = Math.max(0, line.startSec - 0.15);
+                        const nextSwitchSec = nextLine
+                          ? Math.max(visualStart + 0.35, nextLine.startSec - 0.15)
+                          : Math.max(visualStart + 0.6, line.endSec);
+                        const visualEnd = nextLine
+                          ? nextSwitchSec - line.endSec > 1.2
+                            ? Math.max(visualStart + 0.4, line.endSec)
+                            : nextSwitchSec
+                          : Math.max(visualStart + 0.6, line.endSec);
+                        const span = Math.max(0.35, visualEnd - visualStart);
+                        lineSweepPct = Math.max(
+                          0,
+                          Math.min(100, ((currentTimeSec - visualStart) / span) * 100)
+                        );
+                      }
 
                       return (
                         <div
@@ -3692,6 +4453,19 @@ const CinemaStudio: React.FC<CinemaStudioProps> = ({
                                     : 'ขาดคำอ่าน • แปลท่อนนี้'}
                                 </span>
                               </button>
+                            </div>
+                          )}
+
+                          {/* Silky-smooth GPU-accelerated 60fps active-line progress bar (starts on empty track, reaches 100% right at transition, freezes immediately on pause) */}
+                          {isActive && (
+                            <div className="w-full h-1.5 bg-slate-200/85 rounded-full overflow-hidden mt-2">
+                              <div
+                                className="h-full w-full rounded-full bg-sky-500 will-change-transform"
+                                style={{
+                                  transform: `scaleX(${Math.max(0, Math.min(1, lineSweepPct / 100))})`,
+                                  transformOrigin: 'left center',
+                                }}
+                              />
                             </div>
                           )}
                         </div>

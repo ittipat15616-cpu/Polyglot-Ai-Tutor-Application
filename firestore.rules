@@ -455,12 +455,12 @@ service cloud.firestore {
         && (!('languageLabel' in data) || (data.languageLabel is string && data.languageLabel.size() <= 40))
         && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 400))
         && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 1800))
-        && data.lineCount is number && data.lineCount >= 4 && data.lineCount <= 200
+        && data.lineCount is number && data.lineCount >= 1 && data.lineCount <= 200
         && (!('vocabCount' in data) || (data.vocabCount is number && data.vocabCount >= 0 && data.vocabCount <= 20))
         && data.isSynced is bool
         && (!('hasWordSync' in data) || data.hasWordSync is bool)
-        && (!('hasTranslation' in data) || (data.hasTranslation is bool && data.hasTranslation == true))
-        && (!('hasReading' in data) || (data.hasReading is bool && data.hasReading == true))
+        && (!('hasTranslation' in data) || data.hasTranslation is bool)
+        && (!('hasReading' in data) || data.hasReading is bool)
         && data.isPublic is bool
         && data.playCount is number && data.playCount >= 1 && data.playCount <= 10000000
         && data.addedAt is number
@@ -826,6 +826,34 @@ service cloud.firestore {
         && data.createdAt is number && data.createdAt > 0;
     }
 
+    function isValidCinemaOverride(data) {
+      return data.keys().hasAll([
+          'videoKey', 'title', 'channel', 'language', 'category',
+          'durationSec', 'totalChunks', 'chunks', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'videoKey', 'videoId', 'curatedId', 'title', 'channel',
+          'language', 'languageLabel', 'category', 'thumbnailUrl',
+          'durationSec', 'totalChunks', 'chunks', 'syncOffsetSec',
+          'updatedAt', 'createdByUid'
+        ])
+        && data.videoKey is string && data.videoKey.size() > 0 && data.videoKey.size() <= 128
+        && (!('videoId' in data) || (data.videoId is string && data.videoId.size() <= 32))
+        && (!('curatedId' in data) || (data.curatedId is string && data.curatedId.size() <= 64))
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.channel is string && data.channel.size() <= 160
+        && data.language is string && data.language.size() > 0 && data.language.size() <= 12
+        && (!('languageLabel' in data) || (data.languageLabel is string && data.languageLabel.size() <= 40))
+        && data.category is string && data.category.size() <= 32
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 400))
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 21600
+        && data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 200
+        && data.chunks is map && data.chunks.size() <= 200
+        && (!('syncOffsetSec' in data) || (data.syncOffsetSec is number && data.syncOffsetSec >= -60 && data.syncOffsetSec <= 60))
+        && data.updatedAt is number && data.updatedAt > 0
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid == request.auth.uid));
+    }
+
     // 3b. Global Language Cinema Cache & Community Index (Server Admin SDK Write Only; Authenticated Read)
     match /cinema_videos/{videoKey} {
       allow get: if isVerifiedUser() && isValidId(videoKey);
@@ -839,9 +867,12 @@ service cloud.firestore {
     }
 
     match /cinema_community/{videoKey} {
-      allow get: if isVerifiedUser() && isValidId(videoKey) && (existing().isPublic == true || isAdmin());
-      allow list: if isVerifiedUser() && (existing().isPublic == true || isAdmin());
-      allow create, update, delete: if isAdmin();
+      allow get: if isValidId(videoKey) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(videoKey) && (
+        isAdmin() || ('createdByUid' in existing() && existing().createdByUid == request.auth.uid)
+      );
     }
 
     // 4. Global Karaoke Song Cache (Creator/Admin Update Only — Anti-Vandalism)
@@ -866,7 +897,7 @@ service cloud.firestore {
             && incoming().videoId == existing().videoId
             && incoming().cachedAt == existing().cachedAt
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'lines', 'vocabDeck', 'alternativeVideoIds', 'isSynced', 'lrcSource',
+              'lines', 'vocabDeck', 'alternativeVideoIds', 'isSynced', 'hasWordSync', 'lrcSource',
               'title', 'artist', 'language', 'languageLabel',
               'hasTranslation', 'hasReading', 'isPublishedToCommunity',
               'updatedAt', 'playCount'
@@ -876,7 +907,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // 5. Public Community Karaoke Index (Must have Translation + Reading; Creator-Only Metadata/Timing Updates; Others +1 playCount only)
+    // 5. Public Community Karaoke Index (>= 1 line, translation optional; Creator-Only Metadata/Timing Updates; Others +1 playCount only)
     match /karaoke_community_index/{songKey} {
       allow get: if isValidId(songKey) && (existing().isPublic == true || isAdmin());
       allow list: if existing().isPublic == true || isAdmin();
@@ -885,8 +916,6 @@ service cloud.firestore {
         && isValidCommunityKaraokeSong(incoming())
         && incoming().songKey == songKey
         && incoming().isPublic == true
-        && incoming().hasTranslation == true
-        && incoming().hasReading == true
         && incoming().createdByUid == request.auth.uid;
       allow update: if isVerifiedUser()
         && isValidId(songKey)
@@ -894,7 +923,7 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            // Action 1: Original creator updates song metadata/timing (must have translation + reading)
+            // Action 1: Original creator updates song metadata/timing
             'createdByUid' in existing()
             && existing().createdByUid == request.auth.uid
             && incoming().createdByUid == existing().createdByUid
@@ -902,13 +931,11 @@ service cloud.firestore {
             && incoming().videoId == existing().videoId
             && incoming().isPublic == existing().isPublic
             && incoming().addedAt == existing().addedAt
-            && incoming().hasTranslation == true
-            && incoming().hasReading == true
             && incoming().playCount >= existing().playCount
             && incoming().playCount <= existing().playCount + 1
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'playCount', 'updatedAt', 'lineCount', 'vocabCount', 'title', 'artist',
-              'thumbnailUrl', 'isSynced', 'language', 'languageLabel', 'hasTranslation', 'hasReading'
+              'thumbnailUrl', 'isSynced', 'hasWordSync', 'language', 'languageLabel', 'hasTranslation', 'hasReading'
             ])
           )
           || (
@@ -922,7 +949,9 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(songKey) && (
+        isAdmin() || ('createdByUid' in existing() && existing().createdByUid == request.auth.uid)
+      );
     }
 
     // 6. Legacy Top-Level User Progress
@@ -1178,6 +1207,12 @@ service cloud.firestore {
         allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
         allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(bookmarkId) && isValidCinemaBookmark(incoming()) && incoming().id == bookmarkId;
         allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(bookmarkId);
+      }
+      match /cinema_overrides/{videoKey} {
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(videoKey);
+        allow list: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        allow create, update: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(videoKey) && isValidCinemaOverride(incoming()) && incoming().videoKey == videoKey;
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidFlexId(videoKey);
       }
 
       // Flashcards, GoodNotes, Mock & Vocab Exam Results, Game Stars, Bookmarks

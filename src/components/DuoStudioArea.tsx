@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
   ArrowLeftRight,
   BookmarkCheck,
   BookmarkPlus,
@@ -32,6 +31,11 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import {
+  JumpToLatestButton,
+  TranscriptScrollModeToggle,
+  useTranscriptAutoScroll,
+} from './call/TranscriptScrollControls';
 import { getFirebaseAuthHeaders } from '../services/authHeaders';
 import {
   applyServerByokUsageSnapshot,
@@ -446,10 +450,14 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
   const inputProcessorRef = useRef<ScriptProcessorNode | null>(null);
 
-  // Strictly isolated transcript scroll refs (NEVER uses scrollIntoView which hijacks outer page viewport!)
-  const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
-  const isTranscriptPinnedRef = useRef<boolean>(true);
-  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  // Shared Karaoke-style 2-mode isolated transcript scroll controller
+  const lastTurn = turns[turns.length - 1];
+  const transcriptContentKey = `${turns.length}:${lastTurn?.turnId ?? ''}:${lastTurn?.text.length ?? 0}:${lastTurn?.textTh?.length ?? 0}:${directorLogs.length}`;
+  const transcriptScroll = useTranscriptAutoScroll({
+    contentKey: transcriptContentKey,
+    messageCount: turns.length,
+    enabled: isLive || isConnecting,
+  });
 
   useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
   useEffect(() => { isMicOnRef.current = isMicOn; }, [isMicOn]);
@@ -460,38 +468,6 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
   useEffect(() => { scenarioRef.current = scenario; }, [scenario]);
   useEffect(() => { sharedDocRef.current = sharedDoc; }, [sharedDoc]);
   useEffect(() => { countdownRef.current = countdownState; }, [countdownState]);
-
-  // Strictly isolated internal scrollTop update: NEVER scrolls the outer page/viewport!
-  useEffect(() => {
-    const box = transcriptBoxRef.current;
-    if (!box) return;
-    if (isTranscriptPinnedRef.current) {
-      box.scrollTop = box.scrollHeight;
-      setShowJumpToLatest(false);
-    } else {
-      const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-      if (dist > 56) {
-        setShowJumpToLatest(true);
-      }
-    }
-  }, [turns, directorLogs]);
-
-  const handleTranscriptScroll = useCallback(() => {
-    const box = transcriptBoxRef.current;
-    if (!box) return;
-    const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-    const isNearBottom = dist <= 56;
-    isTranscriptPinnedRef.current = isNearBottom;
-    setShowJumpToLatest(!isNearBottom);
-  }, []);
-
-  const scrollTranscriptToLatest = useCallback(() => {
-    const box = transcriptBoxRef.current;
-    if (!box) return;
-    isTranscriptPinnedRef.current = true;
-    box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
-    setShowJumpToLatest(false);
-  }, []);
 
   // Live session timer (pauses while paused!)
   useEffect(() => {
@@ -2005,9 +1981,9 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
   // =========================================================================
   if (isLive || isConnecting) {
     return (
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
+      <div className="flex-1 min-h-0 lg:h-full lg:overflow-hidden flex flex-col lg:flex-row gap-4">
         {/* LEFT ZONE (~55%): Dual Speaker Live Stage + Controls */}
-        <div className="lg:w-[55%] flex flex-col gap-3 min-h-0">
+        <div className="lg:w-[55%] flex flex-col gap-3 min-h-0 lg:h-full lg:overflow-y-auto overscroll-contain">
           {/* Stage Top Info Bar */}
           <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
@@ -2347,12 +2323,20 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
         </div>
 
         {/* RIGHT ZONE (~45%): Live Bilingual Clickable Subtitles + Secret Director Bar */}
-        <div className="lg:w-[45%] flex flex-col bg-white border border-slate-200 rounded-2xl min-h-[340px] max-h-[640px] lg:max-h-none overflow-hidden">
+        <div className="lg:w-[45%] flex flex-col bg-white border border-slate-200 rounded-2xl h-[460px] sm:h-[520px] lg:h-full lg:min-h-0 overflow-hidden shrink-0 lg:shrink">
           {/* Header */}
-          <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div>
-              <div className="text-sm font-bold text-slate-900">ซับไตเติลสด 2 ภาษา</div>
-              <div className="text-[11px] text-slate-500">กดจิ้มคำศัพท์ใดก็ได้เพื่อดูคำแปลและบันทึกทันที</div>
+          <div className="px-4 py-3 border-b border-slate-100 space-y-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-slate-900">ซับไตเติลสด 2 ภาษา</div>
+                <div className="text-[11px] text-slate-500">กดจิ้มคำศัพท์ใดก็ได้เพื่อดูคำแปลและบันทึกทันที</div>
+              </div>
+              <TranscriptScrollModeToggle
+                scrollMode={transcriptScroll.scrollMode}
+                onSelectAuto={transcriptScroll.selectAutoMode}
+                onSelectFree={transcriptScroll.selectFreeMode}
+                compact
+              />
             </div>
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
               <input
@@ -2422,9 +2406,11 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
           {/* Transcript Stream (Strictly isolated scroll box — never snaps outer viewport) */}
           <div className="relative flex-1 min-h-0 flex flex-col">
             <div
-              ref={transcriptBoxRef}
-              onScroll={handleTranscriptScroll}
-              className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
+              ref={transcriptScroll.containerRef}
+              onScroll={transcriptScroll.handleScroll}
+              onWheel={transcriptScroll.handleWheel}
+              onTouchStart={transcriptScroll.handleTouchStart}
+              className="flex-1 overflow-y-auto overscroll-contain p-4 pb-12 space-y-3"
             >
               {turns.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 py-10 space-y-2">
@@ -2500,16 +2486,11 @@ export const DuoStudioArea: React.FC<DuoStudioAreaProps> = ({
               )}
             </div>
 
-            {showJumpToLatest && (
-              <button
-                type="button"
-                onClick={scrollTranscriptToLatest}
-                className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-md transition-colors cursor-pointer"
-              >
-                <ArrowDown className="w-3.5 h-3.5" />
-                <span>เลื่อนลงล่าสุด</span>
-              </button>
-            )}
+            <JumpToLatestButton
+              visible={transcriptScroll.showJumpButton}
+              unseenCount={transcriptScroll.unseenCount}
+              onClick={transcriptScroll.jumpToLatest}
+            />
           </div>
 
           {/* Secret Director Prompt Bar */}

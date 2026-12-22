@@ -51,9 +51,10 @@ export const FullscreenSnipButton: React.FC<{
         data-snip-ui="true"
         onClick={() => triggerScreenSnipTranslate()}
         title="วาดกรอบ / วงแปลคำศัพท์ (ฟรี)"
-        className={`w-12 h-12 rounded-full shadow-lg flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white border border-sky-500 transition-colors cursor-pointer ${className}`}
+        className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full shadow-lg bg-sky-600 hover:bg-sky-700 text-white border border-sky-500 text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${className}`}
       >
-        <Crop size={20} />
+        <Crop size={16} className="shrink-0" />
+        <span>วาดกรอบแปล</span>
       </button>
     );
   }
@@ -82,8 +83,7 @@ export const FullscreenSnipButton: React.FC<{
       className={`inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs sm:text-sm shadow-xs border border-sky-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${className}`}
     >
       <Crop size={15} className="shrink-0" />
-      <span className="hidden sm:inline">วาดกรอบแปล</span>
-      <span className="sm:hidden">แปลกรอบ</span>
+      <span>วาดกรอบแปล</span>
     </button>
   );
 };

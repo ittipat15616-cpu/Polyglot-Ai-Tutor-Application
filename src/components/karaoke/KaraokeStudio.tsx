@@ -54,13 +54,16 @@ import {
 } from '../../types/karaoke';
 import { allCNVocab, allENVocab } from '../../data/vocabData';
 import SaveToWordbookButton from '../wordbook/SaveToWordbookButton';
+import { isAdminEmail } from '../../types/subscription';
 import {
   deletePersonalKaraokeOverride,
   explainKaraokeWord,
   getGlobalCachedSong,
   loadSongSyncOffset,
+  mergeKaraokeAiTranslationsToCommunity,
   publishToCommunityIndex,
   recordKaraokeHistory,
+  saveGlobalCachedSong,
   savePersonalKaraokeOverride,
   saveSongSyncOffset,
   searchAlternativeLrcVersions,
@@ -75,6 +78,7 @@ import {
   getKaraokeLanguageMeta,
   hasSongWordSync,
   isMainKaraokeLanguage,
+  normalizeCommunityLineText,
   parsePastedLyricsToLines,
   recalculateLineEndTimes,
   smartSplitLongLyrics,
@@ -93,6 +97,7 @@ type StudioMode = 'sing' | 'edit' | 'quiz' | 'vocab';
 
 interface KaraokeStudioProps {
   song: KaraokeSongData;
+  communityBaseSong?: KaraokeSongData;
   isFavorite: boolean;
   isInCommunity?: boolean;
   byokNotice?: string | null;
@@ -131,6 +136,7 @@ function parseLrcLinesClient(lrcText: string, durationSec = 240): Array<{ timeSe
 
 export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
   song,
+  communityBaseSong,
   isFavorite,
   isInCommunity = false,
   byokNotice,
@@ -142,6 +148,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
 }) => {
   const playerRef = useRef<YouTubePlayerHandle | null>(null);
   const [currentSong, setCurrentSong] = useState<KaraokeSongData>(song);
+  const [communityBaseLines, setCommunityBaseLines] = useState<KaraokeLine[]>(
+    () => communityBaseSong?.lines || song.lines
+  );
+  const [isPushingAiTranslations, setIsPushingAiTranslations] = useState<boolean>(false);
   const [mode, setMode] = useState<StudioMode>('sing');
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
@@ -280,8 +290,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
   const isCreator = useMemo(() => {
     const user = auth.currentUser;
     if (!user || currentSong.curatedId) return false;
-    const isAdmin = (user.email || '').toLowerCase() === 'ittipat15616@gmail.com';
-    if (isAdmin) return true;
+    if (isAdminEmail(user.email)) return true;
     return !currentSong.createdByUid || currentSong.createdByUid === user.uid;
   }, [currentSong.curatedId, currentSong.createdByUid]);
 
@@ -299,9 +308,52 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
     setShowByokBanner(Boolean(byokNotice));
   }, [byokNotice]);
 
+  const communityTranslatedNormSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of communityBaseLines || []) {
+      const norm = normalizeCommunityLineText(l.text || '');
+      const th = String(l.thaiTranslation || '').trim();
+      if (norm && th && !/^[-–—.…\s]+$/.test(th)) {
+        set.add(norm);
+      }
+    }
+    return set;
+  }, [communityBaseLines]);
+
+  const pushableAiTranslations = useMemo(() => {
+    if (!isAlreadyInCommunity || currentSong.curatedId) return [];
+    const seen = new Set<string>();
+    const items: Array<{
+      index: number;
+      originalText: string;
+      thaiTranslation: string;
+      reading?: string;
+      pinyin?: string;
+      aiProof: string;
+    }> = [];
+    currentSong.lines.forEach((line, idx) => {
+      const aiProof = typeof line.aiProof === 'string' ? line.aiProof.trim() : '';
+      const thaiTranslation = String(line.thaiTranslation || '').trim();
+      const norm = normalizeCommunityLineText(line.text || '');
+      if (!aiProof || !thaiTranslation || !norm) return;
+      if (communityTranslatedNormSet.has(norm) || seen.has(norm)) return;
+      seen.add(norm);
+      items.push({
+        index: idx,
+        originalText: line.text,
+        thaiTranslation,
+        reading: line.reading,
+        pinyin: line.pinyin,
+        aiProof,
+      });
+    });
+    return items;
+  }, [isAlreadyInCommunity, currentSong.curatedId, currentSong.lines, communityTranslatedNormSet]);
+
   // Load saved per-song sync offset + record history on mount
   useEffect(() => {
     setCurrentSong(song);
+    setCommunityBaseLines(communityBaseSong?.lines || song.lines);
     setLoopLineIndex(null);
     setCurrentTimeSec(0);
     setMode('sing');
@@ -669,7 +721,10 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
 
     setIsExplainingWord(true);
     try {
-      const res: any = await explainKaraokeWord(word, lineText, currentSong.language, { paidWithCredits });
+      const res: any = await explainKaraokeWord(word, lineText, currentSong.language, {
+        paidWithCredits,
+        songKey: currentSong.songKey,
+      });
       wordExplainCacheRef.current.set(aiCacheKey, res);
       if (paidWithCredits) {
         if (res?.subscription) {
@@ -781,14 +836,29 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
   const handleSavePersonalLines = async (lines: KaraokeLine[], isSynced: boolean) => {
     setIsSavingLyrics(true);
     try {
+      // Preserve aiProof ONLY for lines whose text & thaiTranslation were NOT manually altered
+      const prevProofByPair = new Map<string, string>();
+      for (const pl of currentSong.lines) {
+        if (pl.aiProof) {
+          prevProofByPair.set(
+            `${normalizeCommunityLineText(pl.text)}::${String(pl.thaiTranslation || '').trim()}`,
+            pl.aiProof
+          );
+        }
+      }
+      const sanitizedEditedLines = lines.map((l) => {
+        const key = `${normalizeCommunityLineText(l.text)}::${String(l.thaiTranslation || '').trim()}`;
+        const keptProof = prevProofByPair.get(key);
+        return keptProof ? { ...l, aiProof: keptProof } : { ...l, aiProof: undefined };
+      });
       const nextEligibility = checkSongCommunityEligibility({
-        lines,
+        lines: sanitizedEditedLines,
         language: currentSong.language,
       });
-      const wordSynced = hasSongWordSync(lines);
+      const wordSynced = hasSongWordSync(sanitizedEditedLines);
       const updatedSong: KaraokeSongData = {
         ...currentSong,
-        lines,
+        lines: sanitizedEditedLines,
         isSynced: isSynced || wordSynced,
         hasWordSync: wordSynced,
         lrcSource: currentSong.lrcSource === 'none' ? 'manual' : currentSong.lrcSource,
@@ -831,7 +901,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
       if (!nextEligibility.canPublishToCommunity) {
         setStudioToast({
           type: 'error',
-          message: 'ก่อนแชร์ลงชุมชน ต้องมีอย่างน้อย 4 ท่อน พร้อมคำแปลไทยและคำอ่านครบก่อนครับ',
+          message: 'ก่อนแชร์ลงชุมชน ต้องมีเนื้อร้องอย่างน้อย 1 ท่อนก่อนครับ',
         });
         return;
       }
@@ -843,8 +913,8 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
         isSynced: isSynced || wordSynced,
         hasWordSync: wordSynced,
         lrcSource: currentSong.lrcSource === 'none' ? 'manual' : currentSong.lrcSource,
-        hasTranslation: true,
-        hasReading: true,
+        hasTranslation: nextEligibility.hasTranslation,
+        hasReading: nextEligibility.hasReading,
         isPrivateSong: false,
         isPublishedToCommunity: true,
         hasPersonalOverride: false,
@@ -863,6 +933,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
 
       // Community version is now up-to-date, so remove redundant private override
       await deletePersonalKaraokeOverride(candidateSong.songKey);
+      setCommunityBaseLines(candidateSong.lines);
       setCurrentSong(candidateSong);
       onSongUpdated?.(candidateSong);
       setMode('sing');
@@ -882,6 +953,52 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
     await handleSaveAndPublishCommunity(currentSong.lines, currentSong.isSynced);
   };
 
+  const handlePushAiTranslationsToCommunity = async () => {
+    if (!isAlreadyInCommunity || pushableAiTranslations.length === 0) return;
+    setIsPushingAiTranslations(true);
+    try {
+      const res = await mergeKaraokeAiTranslationsToCommunity({
+        songKey: currentSong.songKey,
+        translations: pushableAiTranslations,
+      });
+      if (!res.ok) {
+        setStudioToast({
+          type: 'error',
+          message: res.error || 'ไม่สามารถอัปเดตคำแปลลงชุมชนได้',
+        });
+        return;
+      }
+
+      const pushedNorms = new Set(
+        pushableAiTranslations.map((t) => normalizeCommunityLineText(t.originalText))
+      );
+      if (res.song?.lines) {
+        setCommunityBaseLines(res.song.lines);
+      }
+      const cleanedLines = currentSong.lines.map((l) =>
+        pushedNorms.has(normalizeCommunityLineText(l.text || ''))
+          ? { ...l, aiProof: undefined }
+          : l
+      );
+      const nextSong: KaraokeSongData = {
+        ...currentSong,
+        lines: cleanedLines,
+        updatedAt: Date.now(),
+      };
+      setCurrentSong(nextSong);
+      onSongUpdated?.(nextSong);
+      setStudioToast({
+        type: 'success',
+        message:
+          res.addedCount > 0
+            ? `อัปเดตคำแปล AI ลงชุมชนเพิ่ม +${res.addedCount} ท่อนเรียบร้อยแล้วครับ (เติมเฉพาะท่อนที่ยังไม่มีคำแปล ไม่ทับของเดิมและไม่เปลี่ยนเวลา/เนื้อร้องของชุมชน)`
+            : 'ท่อนที่เลือกมีคำแปลในชุมชนครบอยู่แล้วครับ (ไม่ทับของเดิม)',
+      });
+    } finally {
+      setIsPushingAiTranslations(false);
+    }
+  };
+
   const handleResetPersonalOverride = async () => {
     setIsResettingPersonal(true);
     try {
@@ -893,6 +1010,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           ...freshGlobal,
           hasPersonalOverride: false,
         };
+        setCommunityBaseLines(freshGlobal.lines);
         setCurrentSong(restored);
         onSongUpdated?.(restored);
         setStudioToast({
@@ -999,7 +1117,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
         useByokQuota: !paidWithCredits,
         isCurated: Boolean(currentSong.curatedId),
         forceRetranslate: true,
-        publishToCommunity: Boolean(publishAfter && isCreator),
+        publishToCommunity: Boolean(publishAfter && isCreator && !isAlreadyInCommunity),
       });
 
       if (result?.song) {
@@ -1012,14 +1130,16 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           return line;
         });
         const wordSynced = hasSongWordSync(mergedTranslatedLines);
+        const keepCommunityFlag = Boolean(result.publishedToCommunity || isAlreadyInCommunity);
         const nextSong: KaraokeSongData = {
           ...result.song,
           lines: mergedTranslatedLines,
           hasWordSync: wordSynced,
-          isPublishedToCommunity: Boolean(result.publishedToCommunity),
-          isPrivateSong: !result.publishedToCommunity && !result.song.curatedId,
+          isPublishedToCommunity: keepCommunityFlag,
+          isPrivateSong: !keepCommunityFlag && !result.song.curatedId,
+          hasPersonalOverride: isAlreadyInCommunity ? true : result.song.hasPersonalOverride,
         };
-        if (wordSynced) {
+        if (wordSynced || isAlreadyInCommunity) {
           await savePersonalKaraokeOverride(nextSong, {
             isPrivateSong: nextSong.isPrivateSong,
             syncOffsetSec,
@@ -1035,6 +1155,8 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           type: 'success',
           message: result.publishedToCommunity
             ? 'AI แปลไทย + ใส่คำอ่านครบ และแชร์ลงคลังชุมชนเรียบร้อยแล้วครับ!'
+            : isAlreadyInCommunity
+            ? 'AI แปลไทย + ใส่คำอ่านเรียบร้อย! กดปุ่ม "อัปเดตคำแปลลงชุมชน" ด้านบนเพื่อเติมคำแปลให้เพื่อนๆ ได้เลยครับ'
             : 'AI แปลไทย + ใส่คำอ่านเรียบร้อย! คุณสามารถปรับเวลาเพิ่มเติม หรือกดแชร์ลงชุมชนได้ทันทีครับ',
         });
       }
@@ -1154,6 +1276,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           text: sourceLines[idx].text.trim(),
         })),
         paidWithCredits,
+        skipGlobalCache: isAlreadyInCommunity,
       });
 
       const patches = res.translations || [];
@@ -1174,6 +1297,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
             thaiTranslation: patch.thaiTranslation || line.thaiTranslation || '',
             reading: nextReading || undefined,
             pinyin: isChinese ? patch.pinyin || nextReading || line.pinyin : line.pinyin,
+            aiProof: patch.aiProof || line.aiProof,
           };
         });
 
@@ -1195,6 +1319,12 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           isPrivateSong: updatedSong.isPrivateSong,
           syncOffsetSec,
         });
+        // Unpublished creator songs cache globally; published Community songs update via explicit AI-only merge button or Creator publish
+        if (!isAlreadyInCommunity && (isCreator || isAdminEmail(auth.currentUser?.email))) {
+          await saveGlobalCachedSong(updatedSong, {
+            publishToCommunity: false,
+          }).catch(() => {});
+        }
         setCurrentSong(updatedSong);
         onSongUpdated?.(updatedSong);
         setShowThai(true);
@@ -1205,7 +1335,7 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
             patches.length === 1
               ? `AI แปลท่อนที่ #${patches[0].index + 1} เรียบร้อยแล้วครับ`
               : `AI แปลท่อนที่ขาดให้ครบเรียบร้อยแล้ว (${patches.length} ท่อน) ครับ`,
-          showCreatorPublishAction: Boolean(isCreator && nextEligibility.canPublishToCommunity),
+          showCreatorPublishAction: Boolean(isCreator && !isAlreadyInCommunity && nextEligibility.canPublishToCommunity),
         });
       }
     } catch (err: any) {
@@ -1557,6 +1687,24 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
               <span>แชร์ลงชุมชน</span>
             </button>
           )}
+          {isAlreadyInCommunity && !currentSong.curatedId && pushableAiTranslations.length > 0 && (
+            <button
+              type="button"
+              disabled={isPushingAiTranslations}
+              onClick={() => void handlePushAiTranslationsToCommunity()}
+              title="เติมเฉพาะคำแปลที่แปลด้วย AI ของระบบในท่อนที่ชุมชนยังไม่มีคำแปล (ไม่ทับของเดิมและไม่เปลี่ยนเวลา/เนื้อร้อง)"
+              className={`inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs transition-all disabled:opacity-50 whitespace-nowrap ${
+                isCompactLandscape ? 'px-2.5 py-1.5' : 'px-3 py-2'
+              }`}
+            >
+              {isPushingAiTranslations ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Sparkles size={14} />
+              )}
+              <span>อัปเดตคำแปลลงชุมชน (+{pushableAiTranslations.length} ท่อน)</span>
+            </button>
+          )}
           {isAlreadyInCommunity && !currentSong.curatedId && !isCompactLandscape && (
             <button
               type="button"
@@ -1689,18 +1837,34 @@ export const KaraokeStudio: React.FC<KaraokeStudioProps> = ({
           <div className="flex items-center gap-2">
             <Sparkles size={14} className="text-indigo-600 shrink-0" />
             <span className="font-semibold">
-              เพลงนี้ยังเป็น <span className="font-extrabold">โหมดเนื้อร้องฟรี (ยังไม่แปล)</span> — ให้ AI แปลไทยและใส่{langMeta.readingLabelTh}เพิ่มได้ทุกเมื่อ (และแชร์ลงชุมชนได้เมื่อแปลครบ)
+              เพลงนี้ยังไม่มีคำแปล — สามารถ <span className="font-extrabold">ให้ AI แปลไทยและใส่{langMeta.readingLabelTh}</span> ได้ทุกเมื่อ
+              {isCreator && !currentSong.curatedId && !isAlreadyInCommunity
+                ? ' หรือกดแชร์ลงชุมชนได้เลยเพื่อให้เพื่อนๆ ช่วยแปลเพิ่มเติม'
+                : ''}
             </span>
           </div>
-          <button
-            type="button"
-            disabled={isUpgradingAi}
-            onClick={() => void handleAiTranslateCurrentSong()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-2xs transition-all shrink-0"
-          >
-            {isUpgradingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-            <span>ให้ AI แปลไทย & ใส่{langMeta.readingLabelTh}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isCreator && eligibility.canPublishToCommunity && !currentSong.curatedId && !isAlreadyInCommunity && (
+              <button
+                type="button"
+                disabled={isPublishingCommunity}
+                onClick={() => void handlePublishCurrentSongToCommunity()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-2xs transition-all shrink-0"
+              >
+                {isPublishingCommunity ? <Loader2 size={13} className="animate-spin" /> : <Globe2 size={13} />}
+                <span>แชร์ลงชุมชนเลย</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isUpgradingAi}
+              onClick={() => void handleAiTranslateCurrentSong()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-2xs transition-all shrink-0"
+            >
+              {isUpgradingAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+              <span>ให้ AI แปลไทย & ใส่{langMeta.readingLabelTh}</span>
+            </button>
+          </div>
         </div>
       ) : !isCompactLandscape &&
         currentSong.lines.length > 0 &&

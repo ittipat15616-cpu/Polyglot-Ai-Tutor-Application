@@ -766,7 +766,7 @@ export function analyzeKaraokeSongTranslationStatus(song: {
     hasTranslation: isTranslated,
     hasExplicitReading,
     hasReading,
-    canPublishToCommunity: lineCount >= 4 && isTranslated && hasReading,
+    canPublishToCommunity: denominator >= 1,
     missingTranslationIndices,
     missingReadingIndices,
     incompleteLineIndices,
@@ -774,8 +774,19 @@ export function analyzeKaraokeSongTranslationStatus(song: {
 }
 
 /**
- * Enforce the community quality gate: a song can only be shared to the community
- * when it has at least 4 lines AND is translated (with reading/pronunciation).
+ * Normalize a lyric/dialogue line for matching against authoritative Community translations
+ * and AI translation proof verification (mirrors server normalizeProofLineText).
+ */
+export function normalizeCommunityLineText(text: string): string {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Community eligibility rule: a song can be shared to the community as soon as it has
+ * at least 1 meaningful lyric line (translation is optional and can be added later with AI).
  */
 export function checkSongCommunityEligibility(song: {
   lines?: KaraokeLine[];
@@ -785,6 +796,8 @@ export function checkSongCommunityEligibility(song: {
 }): {
   state: SongTranslationState;
   lineCount: number;
+  meaningfulLineCount: number;
+  translatedCount: number;
   isTranslated: boolean;
   hasTranslation: boolean;
   hasExplicitReading: boolean;
@@ -798,6 +811,8 @@ export function checkSongCommunityEligibility(song: {
   return {
     state: analysis.state,
     lineCount: analysis.lineCount,
+    meaningfulLineCount: analysis.meaningfulLineCount,
+    translatedCount: analysis.translatedCount,
     isTranslated: analysis.isTranslated,
     hasTranslation: analysis.hasTranslation,
     hasExplicitReading: analysis.hasExplicitReading,

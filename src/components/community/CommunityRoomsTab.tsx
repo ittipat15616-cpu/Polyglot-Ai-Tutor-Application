@@ -59,6 +59,11 @@ import {
   type QuotaFallbackReason,
 } from '../ByokQuotaFallbackModal';
 import {
+  JumpToLatestButton,
+  TranscriptScrollModeToggle,
+  useTranscriptAutoScroll,
+} from '../call/TranscriptScrollControls';
+import {
   CLASSROOM_ROLE_PRESETS,
   createDefaultTeachers,
   getRolePresetByKey,
@@ -466,6 +471,14 @@ export const CommunityRoomsTab: React.FC<CommunityRoomsTabProps> = ({
 
   // ── Right Panel Tabs (Chat & Transcript / Blackboard) ──
   const [sideTab, setSideTab] = useState<'chat' | 'blackboard'>('chat');
+  const roomMessages = roomState?.messages || [];
+  const lastRoomMsg = roomMessages[roomMessages.length - 1];
+  const roomChatContentKey = `${roomMessages.length}:${lastRoomMsg?.id ?? ''}:${lastRoomMsg?.text.length ?? 0}`;
+  const roomTranscriptScroll = useTranscriptAutoScroll({
+    contentKey: roomChatContentKey,
+    messageCount: roomMessages.length,
+    enabled: Boolean(roomState) && sideTab === 'chat',
+  });
   const [chatInput, setChatInput] = useState('');
   const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
   const [translatedMap, setTranslatedMap] = useState<Record<string, string>>({});
@@ -2529,7 +2542,7 @@ export const CommunityRoomsTab: React.FC<CommunityRoomsTabProps> = ({
         </div>
 
         {/* Main Workspace: Left 7 cols = Shared Document Viewer + WebRTC Strip, Right 5 cols = Live Transcript/Chat & Blackboard */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 lg:items-start gap-4">
           {/* LEFT: Document Stage (Host-Only AI Grounding + Free Independent Student Browsing) */}
           <div className="lg:col-span-7 space-y-4">
             <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -2773,8 +2786,8 @@ export const CommunityRoomsTab: React.FC<CommunityRoomsTabProps> = ({
           </div>
 
           {/* RIGHT: Live Lecture Transcript + Room Chat (Thai-only Translate) & Blackboard */}
-          <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white flex flex-col h-[640px] overflow-hidden">
-            <div className="px-3 py-2.5 border-b border-slate-200 flex items-center gap-1.5 bg-slate-50/70">
+          <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white flex flex-col h-[460px] sm:h-[520px] lg:h-[min(660px,calc(100vh-210px))] lg:min-h-[480px] lg:sticky lg:top-2 overflow-hidden">
+            <div className="px-3 py-2.5 border-b border-slate-200 flex items-center gap-1.5 bg-slate-50/70 shrink-0">
               <button
                 type="button"
                 onClick={() => setSideTab('chat')}
@@ -2803,7 +2816,27 @@ export const CommunityRoomsTab: React.FC<CommunityRoomsTabProps> = ({
 
             {sideTab === 'chat' ? (
               <>
-                <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+                <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {roomTranscriptScroll.scrollMode === 'auto'
+                      ? 'โฟกัสข้อความล่าสุดอัตโนมัติ'
+                      : 'กำลังเลื่อนดูบทพูดย้อนหลัง'}
+                  </span>
+                  <TranscriptScrollModeToggle
+                    scrollMode={roomTranscriptScroll.scrollMode}
+                    onSelectAuto={roomTranscriptScroll.selectAutoMode}
+                    onSelectFree={roomTranscriptScroll.selectFreeMode}
+                    compact
+                  />
+                </div>
+                <div className="relative flex-1 min-h-0 flex flex-col">
+                  <div
+                    ref={roomTranscriptScroll.containerRef}
+                    onScroll={roomTranscriptScroll.handleScroll}
+                    onWheel={roomTranscriptScroll.handleWheel}
+                    onTouchStart={roomTranscriptScroll.handleTouchStart}
+                    className="flex-1 overflow-y-auto overscroll-contain p-3.5 pb-12 space-y-2.5"
+                  >
                   {roomState.messages.map((m) => {
                     const isAi = m.senderKind === 'ai_teacher';
                     const isSys = m.senderKind === 'system';
@@ -2888,11 +2921,18 @@ export const CommunityRoomsTab: React.FC<CommunityRoomsTabProps> = ({
                       </div>
                     );
                   })}
+                  </div>
+
+                  <JumpToLatestButton
+                    visible={roomTranscriptScroll.showJumpButton}
+                    unseenCount={roomTranscriptScroll.unseenCount}
+                    onClick={roomTranscriptScroll.jumpToLatest}
+                  />
                 </div>
 
                 <form
                   onSubmit={handleSendRoomChat}
-                  className="p-3 border-t border-slate-200 flex items-center gap-2 bg-white"
+                  className="p-3 border-t border-slate-200 flex items-center gap-2 bg-white shrink-0"
                 >
                   <input
                     type="text"

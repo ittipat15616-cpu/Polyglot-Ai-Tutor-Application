@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FullscreenSnipButton } from './snip/ScreenSnipTranslator';
 import {
-  ArrowDown,
   ArrowRight,
   BookOpen,
   Check,
@@ -36,6 +35,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import {
+  JumpToLatestButton,
+  TranscriptScrollModeToggle,
+  useTranscriptAutoScroll,
+} from './call/TranscriptScrollControls';
 import { getFirebaseAuthHeaders } from '../services/authHeaders';
 import {
   applyServerByokUsageSnapshot,
@@ -220,7 +224,6 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
   // Transcript, Split Scroll & Fullscreen Document Mode
   const [rightTab, setRightTab] = useState<'transcript' | 'memory'>('transcript');
   const [transcript, setTranscript] = useState<ClassroomTranscriptItem[]>([]);
-  const [showJumpToLatestTranscript, setShowJumpToLatestTranscript] = useState(false);
   const [isDocFullscreen, setIsDocFullscreen] = useState(false);
   const [showFullscreenNavControls, setShowFullscreenNavControls] = useState(true);
   const [memory, setMemory] = useState<LectureMemoryState>({
@@ -272,8 +275,6 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
   const memoryRef = useRef<LectureMemoryState>(memory);
   const materialRef = useRef<UploadedStudyMaterial | null>(material);
   const pastedNotesRef = useRef<string>(pastedNotes);
-  const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
-  const isTranscriptPinnedRef = useRef<boolean>(true);
 
   // Unlimited Continuous Call & Study Notebook Auto-Save Refs
   const userEndedCallRef = useRef<boolean>(false);
@@ -345,38 +346,14 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
   useEffect(() => { pastedNotesRef.current = pastedNotes; }, [pastedNotes]);
   useEffect(() => { pageModalStateRef.current = pageModalState; }, [pageModalState]);
 
-  // Strictly isolated transcript auto-scroll: NEVER uses scrollIntoView (which hijacks outer viewport/document scroll!).
-  // Only updates transcriptBoxRef.scrollTop internally when the user hasn't scrolled up inside the transcript box.
-  useEffect(() => {
-    const box = transcriptBoxRef.current;
-    if (!box || rightTab !== 'transcript' || isDocFullscreen) return;
-    if (isTranscriptPinnedRef.current) {
-      box.scrollTop = box.scrollHeight;
-      setShowJumpToLatestTranscript(false);
-    } else {
-      const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-      if (dist > 64) {
-        setShowJumpToLatestTranscript(true);
-      }
-    }
-  }, [transcript, rightTab, isDocFullscreen]);
-
-  const handleTranscriptScroll = useCallback(() => {
-    const box = transcriptBoxRef.current;
-    if (!box) return;
-    const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-    const isNearBottom = dist <= 64;
-    isTranscriptPinnedRef.current = isNearBottom;
-    setShowJumpToLatestTranscript(!isNearBottom);
-  }, []);
-
-  const scrollTranscriptToLatest = useCallback(() => {
-    const box = transcriptBoxRef.current;
-    if (!box) return;
-    isTranscriptPinnedRef.current = true;
-    box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
-    setShowJumpToLatestTranscript(false);
-  }, []);
+  // Shared Karaoke-style 2-mode isolated transcript scroll controller
+  const lastTranscriptItem = transcript[transcript.length - 1];
+  const transcriptContentKey = `${transcript.length}:${lastTranscriptItem?.turnId ?? ''}:${lastTranscriptItem?.text.length ?? 0}`;
+  const transcriptScroll = useTranscriptAutoScroll({
+    contentKey: transcriptContentKey,
+    messageCount: transcript.length,
+    enabled: (isLive || isConnecting) && rightTab === 'transcript' && !isDocFullscreen,
+  });
 
   // Lock background page scroll & allow pressing Escape to exit Fullscreen Document Mode cleanly
   useEffect(() => {
@@ -2061,11 +2038,11 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
         : null;
 
     return (
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
+      <div className="flex-1 min-h-0 lg:h-full lg:overflow-hidden flex flex-col lg:flex-row gap-4">
         {hiddenFileInput}
 
         {/* LEFT ZONE (~58%): Document / Slide Board + 1-3 Teacher Podium + Mic Gate Controls */}
-        <div className="lg:w-[58%] flex flex-col gap-3 min-h-0">
+        <div className="lg:w-[58%] flex flex-col gap-3 min-h-0 lg:h-full lg:overflow-hidden">
           {/* Top Classroom Header */}
           <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
@@ -2389,7 +2366,7 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
         </div>
 
         {/* RIGHT ZONE (~42%): Live Lecture Transcript & Memory/Keywords Panel */}
-        <div className="lg:w-[42%] flex flex-col bg-white border border-slate-200 rounded-2xl min-h-[340px] max-h-[640px] lg:max-h-none overflow-hidden">
+        <div className="lg:w-[42%] flex flex-col bg-white border border-slate-200 rounded-2xl h-[460px] sm:h-[520px] lg:h-full lg:min-h-0 overflow-hidden shrink-0 lg:shrink">
           {/* Tab Header */}
           <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100">
@@ -2425,10 +2402,25 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
 
           {rightTab === 'transcript' ? (
             <div className="relative flex-1 min-h-0 flex flex-col">
+              <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] font-medium text-slate-500">
+                  {transcriptScroll.scrollMode === 'auto'
+                    ? 'โฟกัสคำบรรยายล่าสุดอัตโนมัติ'
+                    : 'กำลังเลื่อนดูคำบรรยายย้อนหลัง'}
+                </span>
+                <TranscriptScrollModeToggle
+                  scrollMode={transcriptScroll.scrollMode}
+                  onSelectAuto={transcriptScroll.selectAutoMode}
+                  onSelectFree={transcriptScroll.selectFreeMode}
+                  compact
+                />
+              </div>
               <div
-                ref={transcriptBoxRef}
-                onScroll={handleTranscriptScroll}
-                className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
+                ref={transcriptScroll.containerRef}
+                onScroll={transcriptScroll.handleScroll}
+                onWheel={transcriptScroll.handleWheel}
+                onTouchStart={transcriptScroll.handleTouchStart}
+                className="flex-1 overflow-y-auto overscroll-contain p-4 pb-12 space-y-3"
               >
                 {transcript.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 py-10 space-y-2">
@@ -2470,16 +2462,11 @@ export const ClassroomStudioArea: React.FC<ClassroomStudioAreaProps> = ({
                 )}
               </div>
 
-              {showJumpToLatestTranscript && (
-                <button
-                  type="button"
-                  onClick={scrollTranscriptToLatest}
-                  className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-md transition-colors cursor-pointer"
-                >
-                  <ArrowDown className="w-3.5 h-3.5" />
-                  <span>เลื่อนลงล่าสุด</span>
-                </button>
-              )}
+              <JumpToLatestButton
+                visible={transcriptScroll.showJumpButton}
+                unseenCount={transcriptScroll.unseenCount}
+                onClick={transcriptScroll.jumpToLatest}
+              />
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">

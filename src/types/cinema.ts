@@ -60,6 +60,8 @@ export interface CinemaLine {
   thaiTranslation: string;
   slangNote?: string;
   words?: CinemaWordTiming[];
+  /** Ephemeral server-signed HMAC proof confirming this translation came from our AI (stripped before Firestore writes) */
+  aiProof?: string;
 }
 
 export interface CinemaKeyExpression {
@@ -98,9 +100,11 @@ export interface CinemaCacheManifestEntry {
   videoKey: string;
   videoId?: string;
   curatedId?: string;
-  status: 'complete' | 'partial';
+  status: 'complete' | 'partial' | 'uncached';
   cachedChunkIndices: number[];
   totalChunks: number;
+  translatedLineCount?: number;
+  totalLineCount?: number;
   durationSec: number;
   language: CinemaLanguage;
   languageLabel?: string;
@@ -110,6 +114,7 @@ export interface CinemaCacheManifestEntry {
   thumbnailUrl?: string;
   playCount?: number;
   updatedAt?: number;
+  createdByUid?: string;
 }
 
 export interface CuratedCinemaClip {
@@ -171,7 +176,26 @@ export interface CinemaVideoSession {
   captionFetchMessage?: string;
   clipSummary?: CinemaClipSummary;
   isCommunityPublished?: boolean;
+  hasPersonalOverride?: boolean;
   resumeTimeSec?: number;
+  updatedAt: number;
+  createdByUid?: string;
+}
+
+export interface CinemaUserOverride {
+  videoKey: string;
+  videoId?: string;
+  curatedId?: string;
+  title: string;
+  channel: string;
+  language: CinemaLanguage;
+  languageLabel?: string;
+  category: CinemaCategory;
+  thumbnailUrl?: string;
+  durationSec: number;
+  totalChunks: number;
+  chunks: Record<number, CinemaChunkData>;
+  syncOffsetSec?: number;
   updatedAt: number;
   createdByUid?: string;
 }
@@ -216,6 +240,7 @@ export interface CinemaFavorite {
   title: string;
   channel: string;
   language: CinemaLanguage;
+  languageLabel?: string;
   category: CinemaCategory;
   thumbnailUrl: string;
   durationSec: number;
@@ -253,5 +278,7 @@ export interface CinemaResolveResponse {
   captionFetchStatus?: CinemaCaptionFetchStatus;
   captionFetchMessage?: string;
   clipSummary?: CinemaClipSummary;
+  isCommunityPublished?: boolean;
+  createdByUid?: string;
   similarCcClips?: CuratedCinemaClip[];
 }

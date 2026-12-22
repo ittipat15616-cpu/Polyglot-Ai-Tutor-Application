@@ -1044,22 +1044,18 @@ export const KaraokeTimingEditor: React.FC<KaraokeTimingEditorProps> = ({
               </button>
             )}
 
-            {isCreator && !eligibility.canPublishToCommunity && onSaveAndTranslateAi && (
+            {isCreator && !eligibility.isTranslated && onSaveAndTranslateAi && (
               <button
                 type="button"
-                disabled={isSaving || draftLines.filter((l) => l.text.trim()).length < 4}
+                disabled={isSaving || draftLines.filter((l) => l.text.trim()).length < 1}
                 onClick={() => {
                   const { lines, isSynced } = prepareFinalLines();
                   void onSaveAndTranslateAi(lines, isSynced);
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-extrabold shadow-xs transition-all"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-extrabold shadow-xs transition-all"
               >
                 <Sparkles size={14} />
-                <span>
-                  {eligibility.isTranslated
-                    ? 'ให้ AI เพิ่มคำอ่านเพื่อแชร์ชุมชน'
-                    : 'ให้ AI แปล+คำอ่านเพื่อแชร์ชุมชน'}
-                </span>
+                <span>ให้ AI แปล+คำอ่าน</span>
               </button>
             )}
           </div>

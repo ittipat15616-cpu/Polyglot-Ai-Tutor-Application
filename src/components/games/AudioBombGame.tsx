@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, Bomb, Volume2, Trophy, Sparkles, RefreshCw, Clock, ShieldAlert, Zap } from 'lucide-react';
 import { VocabWord } from '../../data/vocabData';
-import { playTTS } from "../../utils/audio";
+import { playTTS, stopThaiTTS } from "../../utils/audio";
 import { soundFx } from '../../utils/soundEffects';
 import { saveGameStageStars } from '../../services/userPersistence';
 import { areHomophones } from '../../utils/homophones';
@@ -20,10 +20,19 @@ export default function AudioBombGame({ vocabList, activeLang, onBack, stageInfo
   const [isGameOver, setIsGameOver] = useState(false);
   const [isWin, setIsWin] = useState(false);
 
+  const speakTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     if (vocabList && vocabList.length > 0) {
       startGame();
     }
+    return () => {
+      if (speakTimerRef.current) {
+        clearTimeout(speakTimerRef.current);
+        speakTimerRef.current = null;
+      }
+      stopThaiTTS();
+    };
   }, [vocabList]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -90,8 +99,12 @@ export default function AudioBombGame({ vocabList, activeLang, onBack, stageInfo
     setOptions(mapped);
     setTimeLeft(15);
 
-    // Auto-play audio pronunciation
-    setTimeout(() => {
+    // Auto-play audio pronunciation (cancel any pending timer from a prior round)
+    if (speakTimerRef.current) {
+      clearTimeout(speakTimerRef.current);
+    }
+    speakTimerRef.current = setTimeout(() => {
+      speakTimerRef.current = null;
       speak(targetObj.word);
     }, 300);
   };
@@ -203,9 +216,14 @@ export default function AudioBombGame({ vocabList, activeLang, onBack, stageInfo
 
           {/* BOMB CENTRAL DISPLAY */}
           <div className="w-full bg-stone-900 border-4 border-red-900 p-8 rounded-3xl text-center mb-8 shadow-2xl relative flex flex-col items-center justify-center min-h-[220px]">
-            <div className="w-16 h-16 bg-red-500/20 border border-red-500/40 rounded-full flex items-center justify-center text-red-400 mb-4 animate-bounce">
+            <button
+              type="button"
+              onClick={() => targetObj && speak(targetObj.word)}
+              aria-label="เล่นเสียงคำศัพท์ซ้ำ"
+              className="w-16 h-16 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-full flex items-center justify-center text-red-400 mb-4 animate-bounce cursor-pointer transition-colors"
+            >
               <Volume2 size={32} />
-            </div>
+            </button>
 
             <h3 className="text-xl font-bold text-white mb-2">แตะลำโพงเพื่อฟังเสียงคำศัพท์ซ้ำ</h3>
 

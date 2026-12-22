@@ -36,6 +36,11 @@ import {
   getKaraokeLanguageMeta,
   normalizeKaraokeLanguage,
 } from "../utils/karaokeUtils";
+import {
+  normalizeProofLineText,
+  signAiTranslationProof,
+  verifyAiTranslationProof,
+} from "./aiProofUtils";
 
 const CURATED_SONG_MAP = new Map(CURATED_SONGS.map((s) => [s.id, s]));
 
@@ -615,9 +620,35 @@ export function registerKaraokeRoutes(
   const KARAOKE_LOCKED_MESSAGE =
     "ฟีเจอร์คาราโอเกะฝึกภาษาเปิดให้เฉพาะสมาชิก กรุณาอัปเกรดแพ็กเกจ (เริ่มต้น 69฿) หรือปลดล็อกทุกหน้าตลอดชีพเพื่อใช้งาน";
 
+  async function isPublicCommunityKaraokeSong(songKey: string): Promise<boolean> {
+    const cleanKey = String(songKey || "").trim();
+    if (!cleanKey) return false;
+    if (firestoreAdmin) {
+      try {
+        const snap = await firestoreAdmin.collection("karaoke_community_index").doc(cleanKey).get();
+        if (snap.exists) {
+          const d = snap.data() as any;
+          return d?.isPublic !== false;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  function stripAiProofFromKaraokeRecord(record: KaraokeSongRecord): KaraokeSongRecord {
+    return {
+      ...record,
+      lines: (record.lines || []).map((l: any) => {
+        const { aiProof: _drop, ...rest } = l;
+        return rest;
+      }),
+    };
+  }
+
   async function ensureKaraokeFullPageAccess(
     user: VerifiedAuthUser | null | undefined,
-    res: express.Response
+    res: express.Response,
+    allowIfPublicCommunityKey?: string
   ): Promise<boolean> {
     if (!user) {
       res.status(401).json({
@@ -628,6 +659,9 @@ export function registerKaraokeRoutes(
     }
     const sub = await loadEffectiveServerSubscription(firestoreAdmin || null, user);
     if (!hasServerFullPageAccess(sub, user)) {
+      if (allowIfPublicCommunityKey && (await isPublicCommunityKaraokeSong(allowIfPublicCommunityKey))) {
+        return true;
+      }
       res.status(403).json({
         featureLocked: true,
         requiresFullPageAccess: true,
@@ -645,16 +679,20 @@ export function registerKaraokeRoutes(
   };
 
   function computeKaraokeManifestEntry(song: KaraokeSongRecord): KaraokeCacheManifestEntry | null {
-    const nonEmptyLines = Array.isArray(song?.lines)
-      ? song.lines.filter((l: any) => String(l?.text || "").trim().length > 0)
-      : [];
-    const totalLines = nonEmptyLines.length;
+    const lines = Array.isArray(song?.lines) ? song.lines : [];
+    if (lines.length === 0) return null;
+    const analysis = analyzeKaraokeSongTranslationStatus({
+      lines,
+      language: song.language || "en",
+    });
+    const totalLines = analysis.meaningfulLineCount;
     if (totalLines === 0) return null;
-    const translatedLines = nonEmptyLines.filter(
-      (l: any) => String(l?.thaiTranslation || "").trim().length > 0
-    ).length;
+    const translatedLines = analysis.translatedCount;
     if (translatedLines === 0) return null;
-    const isComplete = translatedLines >= totalLines || (totalLines >= 10 && translatedLines >= totalLines - 1);
+    const isComplete =
+      analysis.missingTranslationIndices.length === 0 ||
+      translatedLines >= totalLines ||
+      (totalLines >= 10 && translatedLines >= totalLines - 1);
     return {
       status: isComplete ? "complete" : "partial",
       translatedLines,
@@ -761,7 +799,6 @@ export function registerKaraokeRoutes(
   // 3. Resolve YouTube video + LRCLIB synced lyrics + check cache BEFORE charging any quota/credits
   app.post("/api/karaoke/resolve", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
     try {
-      if (!(await ensureKaraokeFullPageAccess((req as any).authUser, res))) return;
       const {
         curatedId,
         videoId: inputVideoId,
@@ -776,8 +813,18 @@ export function registerKaraokeRoutes(
         language: inputLanguage,
       } = req.body || {};
 
-      // Check cache by curatedId or videoId immediately
+      // Check cache by curatedId or videoId immediately (Free users can open public Community songs!)
       const candidateKey = makeSongCacheKey({ curatedId, videoId: inputVideoId });
+      if (
+        !(await ensureKaraokeFullPageAccess(
+          (req as any).authUser,
+          res,
+          curatedId ? undefined : candidateKey
+        ))
+      ) {
+        return;
+      }
+
       if (curatedId || inputVideoId) {
         const cached = await readServerCache(candidateKey);
         if (cached) {
@@ -994,7 +1041,8 @@ export function registerKaraokeRoutes(
 
       // Enforce Google Sign-In and full-page membership BEFORE returning cached or AI-translated songs
       verifiedUser = await verifyFirebaseIdToken(extractBearerToken(req));
-      if (!(await ensureKaraokeFullPageAccess(verifiedUser, res))) return;
+      const isCommunitySong = !isVerifiedCurated && (await isPublicCommunityKaraokeSong(finalKey));
+      if (!(await ensureKaraokeFullPageAccess(verifiedUser, res, isCommunitySong ? finalKey : undefined))) return;
 
       // Check existing cached record
       const existingCached = await readServerCache(finalKey);
@@ -1027,14 +1075,14 @@ export function registerKaraokeRoutes(
       }
 
       // STRICT CACHE-ONLY FREE POLICY:
-      // Curated songs are NO LONGER free when uncached!
       // Every uncached song MUST pass server-authoritative BYOK quota check OR atomic 2-credit deduction.
+      // Free users on public Community songs can still spend their own credits or BYOK quota.
       reservation = await reserveAiExecution(firestoreAdmin, verifiedUser!, {
         feature: "karaoke_translate",
         creditCost: 2,
         preferByok: Boolean(useByokQuota),
         byokKey,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunitySong,
         featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
       });
       if (!reservation.ok) {
@@ -1219,14 +1267,27 @@ ${JSON.stringify(chunkLines)}`;
         const tr = transByUnique.get(uid);
         const rawText = String(line.text || "");
         const readingVal = tr?.rd || (/^[a-zA-Z0-9\s'".,!?()-]+$/.test(rawText) ? rawText : "");
+        const thaiVal = tr?.th || "";
+        const pinyinVal = isChinese ? readingVal : undefined;
+        const aiProof = thaiVal
+          ? signAiTranslationProof({
+              scope: "karaoke",
+              itemKey: finalKey,
+              originalText: rawText,
+              thaiTranslation: thaiVal,
+              reading: readingVal,
+              pinyin: pinyinVal,
+            })
+          : undefined;
         return {
           index: idx,
           timeSec: Number(line.timeSec),
           endSec: Number(line.endSec),
           text: rawText,
           reading: readingVal,
-          pinyin: isChinese ? readingVal : undefined,
-          thaiTranslation: tr?.th || "",
+          pinyin: pinyinVal,
+          thaiTranslation: thaiVal,
+          ...(aiProof ? { aiProof } : {}),
         };
       });
 
@@ -1263,7 +1324,7 @@ ${JSON.stringify(chunkLines)}`;
         lrcSource: lrcSource || "lrclib",
         hasTranslation: translatedAnalysis.hasTranslation,
         hasReading: translatedAnalysis.hasReading,
-        isPublishedToCommunity: Boolean(isVerifiedCurated ? false : !skipGlobalCacheWrite),
+        isPublishedToCommunity: Boolean(isVerifiedCurated ? false : isCommunitySong || !skipGlobalCacheWrite),
         lines: translatedLines,
         vocabDeck,
         playCount: 1,
@@ -1273,7 +1334,7 @@ ${JSON.stringify(chunkLines)}`;
       };
 
       if (!skipGlobalCacheWrite || isVerifiedCurated) {
-        await writeServerCache(songRecord);
+        await writeServerCache(stripAiProofFromKaraokeRecord(songRecord));
         const manifestEntry = computeKaraokeManifestEntry(songRecord);
         if (manifestEntry) {
           firestoreManifestCache[songRecord.songKey] = manifestEntry;
@@ -1353,12 +1414,18 @@ ${JSON.stringify(chunkLines)}`;
         return res.status(400).json({ error: "ไม่พบข้อความเนื้อเพลงในท่อนที่เลือกครับ" });
       }
 
+      const cleanSongKeyEarly =
+        typeof req.body?.songKey === "string" ? req.body.songKey.trim().slice(0, 128) : "";
+      const isCommunityTarget = cleanSongKeyEarly
+        ? await isPublicCommunityKaraokeSong(cleanSongKeyEarly)
+        : false;
+
       reservation = await reserveAiExecution(firestoreAdmin, authUser, {
         feature: "karaoke_explain",
         creditCost: 1,
         preferByok: wasByokRequest,
         byokKey: reqByok,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunityTarget,
         featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
         requireExplicitCreditConsent: true,
         explicitCreditConsent: reqPaidWithCredits,
@@ -1491,21 +1558,38 @@ ${JSON.stringify(chunkItems)}`;
         }
       }
 
+      const cleanSongKey = typeof req.body?.songKey === "string" ? req.body.songKey.trim().slice(0, 128) : "";
+      const skipGlobalCache = Boolean(req.body?.skipGlobalCache);
+
       const translations = sanitizedTargets.map((target, idx) => {
         const tr = transByUnique.get(targetToUnique[idx]);
         const readingVal = tr?.rd || (/^[a-zA-Z0-9\s'".,!?()-]+$/.test(target.text) ? target.text : "");
+        const thaiVal = tr?.th || "";
+        const pinyinVal = isChinese ? readingVal : undefined;
+        const aiProof =
+          cleanSongKey && thaiVal
+            ? signAiTranslationProof({
+                scope: "karaoke",
+                itemKey: cleanSongKey,
+                originalText: target.text,
+                thaiTranslation: thaiVal,
+                reading: readingVal,
+                pinyin: pinyinVal,
+              })
+            : undefined;
         return {
           index: target.index,
-          thaiTranslation: tr?.th || "",
+          thaiTranslation: thaiVal,
           reading: readingVal,
-          pinyin: isChinese ? readingVal : undefined,
+          pinyin: pinyinVal,
+          aiProof,
         };
       });
 
       // Merge newly translated lines back into global shared cache if songKey matches an existing cached song
-      const cleanSongKey = typeof req.body?.songKey === "string" ? req.body.songKey.trim().slice(0, 128) : "";
+      // (skipped when skipGlobalCache is set so non-creators can explicitly push AI translations via /community/merge-ai-translations)
       let updatedManifestEntry: KaraokeCacheManifestEntry | null = null;
-      if (cleanSongKey) {
+      if (cleanSongKey && !skipGlobalCache) {
         try {
           const existing = await readServerCache(cleanSongKey);
           if (existing && Array.isArray(existing.lines) && existing.lines.length > 0) {
@@ -1532,7 +1616,7 @@ ${JSON.stringify(chunkItems)}`;
               hasReading: mergedAnalysis.hasReading,
               updatedAt: Date.now(),
             };
-            await writeServerCache(mergedSong);
+            await writeServerCache(stripAiProofFromKaraokeRecord(mergedSong));
             updatedManifestEntry = computeKaraokeManifestEntry(mergedSong);
             if (updatedManifestEntry) {
               firestoreManifestCache[cleanSongKey] = updatedManifestEntry;
@@ -1595,16 +1679,21 @@ ${JSON.stringify(chunkItems)}`;
     const wasByokRequest = Boolean(!reqPaidWithCredits && reqByok.length > 15);
     let reservation: Awaited<ReturnType<typeof reserveAiExecution>> | null = null;
     try {
-      const { word, lineText, language } = req.body || {};
+      const { word, lineText, language, songKey } = req.body || {};
       const cleanWord = String(word || "").trim().slice(0, 120);
       if (!cleanWord) return res.status(400).json({ error: "Missing word" });
+
+      const cleanExplainKey = typeof songKey === "string" ? songKey.trim().slice(0, 128) : "";
+      const isCommunityExplain = cleanExplainKey
+        ? await isPublicCommunityKaraokeSong(cleanExplainKey)
+        : false;
 
       reservation = await reserveAiExecution(firestoreAdmin, authUser, {
         feature: "karaoke_explain",
         creditCost: 1,
         preferByok: wasByokRequest,
         byokKey: reqByok,
-        requireFullPageAccess: true,
+        requireFullPageAccess: !isCommunityExplain,
         featureLockedMessage: KARAOKE_LOCKED_MESSAGE,
         requireExplicitCreditConsent: true,
         explicitCreditConsent: reqPaidWithCredits,
@@ -1712,6 +1801,175 @@ Rules:
       );
       console.error("[Karaoke Explain-Word] Error:", err?.message || err);
       return res.status(formatted.status).json(formatted.payload);
+    }
+  });
+
+  // 7. Strict AI-Translation-Only Community Contribution for Karaoke (Fill-Missing-Only, Cryptographically Verified)
+  // NEVER touches lyrics text, timestamps, word-sync, line order, or already-translated lines!
+  app.post("/api/karaoke/community/merge-ai-translations", requireFirebaseAuth, proxyRateLimiter, async (req, res) => {
+    try {
+      const { songKey, translations } = req.body || {};
+      const cleanSongKey = String(songKey || "").trim();
+      if (!cleanSongKey || !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanSongKey)) {
+        return res.status(400).json({ error: "Invalid songKey" });
+      }
+      if (!Array.isArray(translations) || translations.length === 0) {
+        return res.status(400).json({ error: "ไม่พบคำแปลจาก AI ที่ต้องการอัปเดตลงชุมชนครับ" });
+      }
+
+      const isPublished = await isPublicCommunityKaraokeSong(cleanSongKey);
+      if (!isPublished) {
+        return res.status(404).json({ error: "เพลงนี้ยังไม่ได้แชร์ลงชุมชนครับ กรุณากดปุ่ม 'แชร์ลงชุมชน' ก่อน" });
+      }
+
+      type VerifiedKaraokePatch = {
+        index?: number;
+        normText: string;
+        thaiTranslation: string;
+        reading?: string;
+        pinyin?: string;
+      };
+      const verifiedByIdx = new Map<number, VerifiedKaraokePatch>();
+      const verifiedByNorm = new Map<string, VerifiedKaraokePatch[]>();
+      let rejectedCount = 0;
+
+      for (const item of translations.slice(0, 260)) {
+        const origText = String(item?.text || "").trim();
+        const thai = String(item?.thaiTranslation || "").trim();
+        const reading = item?.reading ? String(item.reading).trim() : "";
+        const pinyin = item?.pinyin ? String(item.pinyin).trim() : "";
+        const proof = item?.aiProof;
+
+        const valid = verifyAiTranslationProof(
+          {
+            scope: "karaoke",
+            itemKey: cleanSongKey,
+            originalText: origText,
+            thaiTranslation: thai,
+            reading: reading || undefined,
+            pinyin: pinyin || undefined,
+          },
+          proof
+        );
+
+        if (!valid) {
+          rejectedCount += 1;
+          continue;
+        }
+        const nk = normalizeProofLineText(origText);
+        if (!nk) continue;
+        const patch: VerifiedKaraokePatch = {
+          index: Number.isInteger(Number(item?.index)) ? Number(item.index) : undefined,
+          normText: nk,
+          thaiTranslation: thai.slice(0, 700),
+          reading: reading ? reading.slice(0, 500) : undefined,
+          pinyin: pinyin ? pinyin.slice(0, 500) : undefined,
+        };
+        if (typeof patch.index === "number" && patch.index >= 0) {
+          verifiedByIdx.set(patch.index, patch);
+        }
+        if (!verifiedByNorm.has(nk)) verifiedByNorm.set(nk, []);
+        verifiedByNorm.get(nk)!.push(patch);
+      }
+
+      if (verifiedByNorm.size === 0) {
+        return res.status(403).json({
+          error:
+            "สามารถอัปเดตลงชุมชนได้เฉพาะคำแปลที่สร้างจาก AI ของระบบเท่านั้นครับ (คำแปลที่พิมพ์เองจะถูกเก็บในบัญชีส่วนตัว)",
+        });
+      }
+
+      const existing = await readServerCache(cleanSongKey);
+      if (!existing || !Array.isArray(existing.lines) || existing.lines.length === 0) {
+        return res.status(404).json({ error: "ไม่พบข้อมูลเนื้อเพลงต้นฉบับในชุมชนครับ" });
+      }
+
+      const hasNonDash = (v?: string) => {
+        const s = String(v || "").trim();
+        return s.length > 0 && !/^[-–—.…\s]+$/.test(s);
+      };
+      const isChinese = existing.language === "zh";
+      let updatedCount = 0;
+      let skippedAlreadyTranslatedCount = 0;
+
+      // Strict Fill-Missing-Only merge: preserve text, timeSec, endSec, words, order, and existing translations!
+      const mergedLines = existing.lines.map((line: any, idx: number) => {
+        const nk = normalizeProofLineText(line.text || "");
+        const idxCand = verifiedByIdx.get(idx);
+        const patch =
+          idxCand && idxCand.normText === nk
+            ? idxCand
+            : verifiedByNorm.get(nk)?.[0];
+        if (!patch) return line;
+
+        if (hasNonDash(line.thaiTranslation)) {
+          skippedAlreadyTranslatedCount += 1;
+          return line;
+        }
+
+        updatedCount += 1;
+        const nextReading = hasNonDash(line.reading)
+          ? line.reading
+          : patch.reading || line.reading || line.pinyin || "";
+        return {
+          ...line,
+          thaiTranslation: patch.thaiTranslation,
+          reading: nextReading || undefined,
+          pinyin: isChinese
+            ? hasNonDash(line.pinyin)
+              ? line.pinyin
+              : patch.pinyin || nextReading || line.pinyin
+            : line.pinyin,
+        };
+      });
+
+      const mergedAnalysis = analyzeKaraokeSongTranslationStatus({
+        lines: mergedLines,
+        language: existing.language,
+      });
+      const now = Date.now();
+      const mergedSong: KaraokeSongRecord = {
+        ...existing,
+        lines: mergedLines,
+        hasTranslation: mergedAnalysis.hasTranslation,
+        hasReading: mergedAnalysis.hasReading,
+        isPublishedToCommunity: true,
+        updatedAt: now,
+      };
+
+      const cacheEntry = computeKaraokeManifestEntry(mergedSong);
+      if (updatedCount > 0) {
+        await writeServerCache(stripAiProofFromKaraokeRecord(mergedSong));
+        if (cacheEntry) {
+          firestoreManifestCache[cleanSongKey] = cacheEntry;
+        }
+        if (firestoreAdmin) {
+          await firestoreAdmin
+            .collection("karaoke_community_index")
+            .doc(cleanSongKey)
+            .set(
+              {
+                hasTranslation: mergedAnalysis.hasTranslation,
+                hasReading: mergedAnalysis.hasReading,
+                updatedAt: now,
+              },
+              { merge: true }
+            )
+            .catch(() => {});
+        }
+      }
+
+      return res.json({
+        ok: true,
+        updatedCount,
+        skippedAlreadyTranslatedCount,
+        rejectedCount,
+        song: mergedSong,
+        cacheEntry: cacheEntry || undefined,
+      });
+    } catch (err: any) {
+      console.error("[Karaoke Community Merge AI Translations] Error:", err);
+      return res.status(500).json({ error: "ไม่สามารถอัปเดตคำแปลลงชุมชนได้ในขณะนี้ครับ" });
     }
   });
 }

@@ -178,6 +178,7 @@ export default function App() {
   const [isRecorderActive, setIsRecorderActive] = useState(false);
   const [mobileCamOpenTrigger, setMobileCamOpenTrigger] = useState(0);
   const [isMobileCamActive, setIsMobileCamActive] = useState(false);
+  const [isCallSessionLive, setIsCallSessionLive] = useState(false);
   const [showStandaloneSubtitles, setShowStandaloneSubtitles] = useState(false);
   const [snipOpenTrigger, setSnipOpenTrigger] = useState(0);
   const navScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1065,13 +1066,19 @@ export default function App() {
       {/* ── MAIN ── */}
       <main
         className={`flex-1 w-full pb-20 md:pb-0 ${
-          activeTab === 'karaoke' ? 'overflow-hidden' : 'overflow-y-auto'
+          activeTab === 'karaoke'
+            ? 'overflow-hidden'
+            : activeTab === 'call' && isCallSessionLive
+            ? 'overflow-y-auto lg:overflow-hidden'
+            : 'overflow-y-auto'
         }`}
       >
         <div
           className={`mx-auto w-full flex flex-col ${
             activeTab === 'karaoke'
               ? 'max-w-7xl p-2 sm:p-3 md:p-4 h-full overflow-hidden'
+              : activeTab === 'call' && isCallSessionLive
+              ? 'max-w-7xl p-2 sm:p-3 md:p-4 min-h-full lg:h-full lg:overflow-hidden'
               : activeTab === 'cinema'
               ? 'max-w-7xl p-2 sm:p-4 md:p-6 min-h-full'
               : 'max-w-5xl p-4 md:p-6 min-h-full'
@@ -1229,6 +1236,11 @@ export default function App() {
                   activeLang={activeLang}
                   onAskAI={handleAskAI}
                   onNavigateTab={setActiveTab}
+                  hasFullPageAccess={canAccessPremiumPages}
+                  onOpenSubscription={(tab) => {
+                    setSubModalTab(tab || 'tiers');
+                    setShowSubModal(true);
+                  }}
                 />
               </div>
             )}
@@ -1238,6 +1250,11 @@ export default function App() {
                   activeLang={activeLang}
                   initialRoomCode={initialKaraokeRoomCode}
                   onConsumedInitialRoom={() => setInitialKaraokeRoomCode(null)}
+                  hasFullPageAccess={canAccessPremiumPages}
+                  onOpenSubscription={(tab) => {
+                    setSubModalTab(tab || 'tiers');
+                    setShowSubModal(true);
+                  }}
                 />
               </div>
             )}
@@ -1290,7 +1307,15 @@ export default function App() {
           )}
 
           {/* VideoCallArea: always mounted */}
-          <div className={activeTab === 'call' ? 'flex-1 h-full block' : 'hidden'}>
+          <div
+            className={
+              activeTab === 'call'
+                ? isCallSessionLive
+                  ? 'flex-1 min-h-0 flex flex-col lg:h-full lg:overflow-hidden'
+                  : 'flex-1 h-full flex flex-col'
+                : 'hidden'
+            }
+          >
             <VideoCallArea
               activeLang={activeLang}
               askWord={askWord}
@@ -1298,6 +1323,7 @@ export default function App() {
               askPdfUrl={askPdfUrl}
               clearAskPdfUrl={() => setAskPdfUrl(null)}
               hasFullPageAccess={canAccessPremiumPages}
+              onLiveCallActiveChange={setIsCallSessionLive}
               onOpenSubscription={(tab) => {
                 setSubModalTab(tab || 'tiers');
                 setShowSubModal(true);

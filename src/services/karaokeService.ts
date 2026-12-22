@@ -195,8 +195,8 @@ export async function saveGlobalCachedSong(
         ...song,
         language: safeLang,
         languageLabel: langMeta.labelTh,
-        hasTranslation: true,
-        hasReading: true,
+        hasTranslation: eligibility.hasTranslation,
+        hasReading: eligibility.hasReading,
         createdByUid: payload.createdByUid,
       });
       publishedToCommunity = pubRes.ok;
@@ -215,9 +215,9 @@ export async function saveGlobalCachedSong(
 
 /**
  * Explicitly publish or update a creator's song in the public Community Library.
- * STRICT RULE:
- * - Song MUST have >= 4 lines AND both Thai translation + reading/pronunciation.
- * - Only the original creator (or admin) can create/update the community version.
+ * RULE:
+ * - Song MUST have >= 1 meaningful lyric line (translation is OPTIONAL; other users can later contribute AI translations).
+ * - Only the original creator (or admin) can create/update the community version's text/timing.
  */
 export async function publishToCommunityIndex(
   song: KaraokeSongData
@@ -233,8 +233,7 @@ export async function publishToCommunityIndex(
   if (!eligibility.canPublishToCommunity) {
     return {
       ok: false,
-      error:
-        'ก่อนแชร์เพลงลงชุมชน ต้องมีเนื้อร้องอย่างน้อย 4 ท่อน พร้อมคำแปลไทยและคำอ่านครบก่อน (กดปุ่ม "ให้ AI แปลไทย & ใส่คำอ่าน" ก่อนนะครับ)',
+      error: 'ก่อนแชร์เพลงลงชุมชน ต้องมีเนื้อร้องอย่างน้อย 1 ท่อนก่อนนะครับ',
     };
   }
 
@@ -262,8 +261,8 @@ export async function publishToCommunityIndex(
       isSynced: Boolean(song.isSynced),
       hasWordSync: songHasWordSync,
       lrcSource: song.lrcSource || 'manual',
-      hasTranslation: true,
-      hasReading: true,
+      hasTranslation: eligibility.hasTranslation,
+      hasReading: eligibility.hasReading,
       isPublishedToCommunity: true,
       lines: song.lines.slice(0, 180).map((l, idx) => sanitizeLineForFirestore(l, idx)),
       vocabDeck: (song.vocabDeck || []).slice(0, 12),
@@ -299,8 +298,8 @@ export async function publishToCommunityIndex(
           vocabCount: safeVocabCount,
           isSynced: Boolean(song.isSynced),
           hasWordSync: songHasWordSync,
-          hasTranslation: true,
-          hasReading: true,
+          hasTranslation: eligibility.hasTranslation,
+          hasReading: eligibility.hasReading,
           isPublic: prev.isPublic,
           playCount: prev.playCount || 1,
           addedAt: prev.addedAt || now,
@@ -323,8 +322,8 @@ export async function publishToCommunityIndex(
         vocabCount: safeVocabCount,
         isSynced: Boolean(song.isSynced),
         hasWordSync: songHasWordSync,
-        hasTranslation: true,
-        hasReading: true,
+        hasTranslation: eligibility.hasTranslation,
+        hasReading: eligibility.hasReading,
         isPublic: true,
         playCount: 1,
         addedAt: now,
@@ -340,7 +339,7 @@ export async function publishToCommunityIndex(
     console.warn('[Karaoke] Community index publish failed:', err);
     return {
       ok: false,
-      error: 'ไม่สามารถอัปเดตเวอร์ชันชุมชนได้ (เฉพาะผู้นำเข้าเพลงต้นฉบับเท่านั้นที่แก้เวอร์ชันชุมชนได้)',
+      error: 'ไม่สามารถอัปเดตเวอร์ชันชุมชนได้ (เฉพาะผู้นำเข้าเพลงต้นฉบับหรือ Admin เท่านั้นที่แก้เนื้อ/เวลาของชุมชนได้)',
     };
   }
 }
@@ -359,7 +358,7 @@ export async function loadCommunityKaraokeSongs(): Promise<CommunityKaraokeSong[
     const snap = await getDocs(q);
     const items = snap.docs
       .map((d) => d.data() as CommunityKaraokeSong)
-      .filter((item) => item && item.songKey && item.videoId && item.lineCount >= 4);
+      .filter((item) => item && item.songKey && item.videoId && item.lineCount >= 1);
     items.forEach((item) => rememberCachedKeyLocally(item.songKey));
     return items.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
   } catch (err) {
@@ -564,11 +563,75 @@ export function mergeSongWithPersonalOverride(
 ): KaraokeSongData {
   if (!override) return baseSong;
   const mergedLanguage = override.language || baseSong.language;
+  const baseLines = Array.isArray(baseSong.lines) ? baseSong.lines : [];
+  const overrideLines = Array.isArray(override.lines) ? override.lines : [];
+
+  const countTranslated = (arr: KaraokeLine[]) =>
+    arr.filter((l) => String(l?.thaiTranslation || '').trim().length > 0).length;
+
+  // Build quick lookup from baseSong lines by normalized lyric text & index so translations are NEVER lost
+  const baseByText = new Map<string, KaraokeLine>();
+  for (const bl of baseLines) {
+    const key = String(bl?.text || '').trim().toLowerCase();
+    if (key && (String(bl?.thaiTranslation || '').trim() || String(bl?.reading || bl?.pinyin || '').trim())) {
+      if (!baseByText.has(key)) baseByText.set(key, bl);
+    }
+  }
+
+  let mergedLines: KaraokeLine[];
+  if (overrideLines.length === 0) {
+    mergedLines = baseLines;
+  } else if (
+    (baseSong.updatedAt || 0) > (override.updatedAt || 0) &&
+    countTranslated(baseLines) > countTranslated(overrideLines)
+  ) {
+    // Global cache is newer AND has more translated lines than an older override: preserve override's translations too
+    const overrideByText = new Map<string, KaraokeLine>();
+    for (const ol of overrideLines) {
+      const key = String(ol?.text || '').trim().toLowerCase();
+      if (key && (String(ol?.thaiTranslation || '').trim() || String(ol?.reading || ol?.pinyin || '').trim())) {
+        if (!overrideByText.has(key)) overrideByText.set(key, ol);
+      }
+    }
+    mergedLines = baseLines.map((bl, idx) => {
+      const match =
+        (overrideLines[idx] &&
+          String(overrideLines[idx].text || '').trim().toLowerCase() ===
+            String(bl.text || '').trim().toLowerCase()
+          ? overrideLines[idx]
+          : null) || overrideByText.get(String(bl.text || '').trim().toLowerCase());
+      if (!match) return bl;
+      return {
+        ...bl,
+        thaiTranslation: bl.thaiTranslation?.trim() ? bl.thaiTranslation : match.thaiTranslation || '',
+        reading: bl.reading?.trim() ? bl.reading : match.reading,
+        pinyin: bl.pinyin?.trim() ? bl.pinyin : match.pinyin,
+      };
+    });
+  } else {
+    // Use override lines, backfilling any missing translation/reading from baseSong so nothing ever disappears
+    mergedLines = overrideLines.map((ol, idx) => {
+      const match =
+        (baseLines[idx] &&
+          String(baseLines[idx].text || '').trim().toLowerCase() ===
+            String(ol.text || '').trim().toLowerCase()
+          ? baseLines[idx]
+          : null) || baseByText.get(String(ol.text || '').trim().toLowerCase());
+      if (!match) return ol;
+      return {
+        ...ol,
+        thaiTranslation: ol.thaiTranslation?.trim() ? ol.thaiTranslation : match.thaiTranslation || '',
+        reading: ol.reading?.trim() ? ol.reading : match.reading,
+        pinyin: ol.pinyin?.trim() ? ol.pinyin : match.pinyin,
+      };
+    });
+  }
+
   const eligibility = checkSongCommunityEligibility({
-    lines: override.lines,
+    lines: mergedLines,
     language: mergedLanguage,
   });
-  const mergedLines = Array.isArray(override.lines) ? override.lines : baseSong.lines;
+
   return {
     ...baseSong,
     title: override.title || baseSong.title,
@@ -586,7 +649,7 @@ export function mergeSongWithPersonalOverride(
     hasTranslation: eligibility.hasTranslation,
     hasReading: eligibility.hasReading,
     hasPersonalOverride: true,
-    updatedAt: override.updatedAt || baseSong.updatedAt,
+    updatedAt: Math.max(override.updatedAt || 0, baseSong.updatedAt || 0),
   };
 }
 
@@ -816,6 +879,33 @@ export async function recordKaraokeHistory(
   }
 }
 
+/**
+ * Remove a song ONLY from the user's play history list (localStorage + Firestore karaoke_history).
+ * Strictly preserves global song cache, community index, personal karaoke_overrides, and karaoke_offsets
+ * so re-opening or re-importing the same song restores all previous translation and sync work automatically.
+ */
+export async function deleteKaraokeHistoryItem(songKey: string): Promise<boolean> {
+  if (!songKey) return false;
+  try {
+    const raw = localStorage.getItem('karaoke_history_guest');
+    if (raw) {
+      const list: KaraokeHistoryItem[] = JSON.parse(raw);
+      const next = list.filter((x) => x.songKey !== songKey);
+      localStorage.setItem('karaoke_history_guest', JSON.stringify(next));
+    }
+  } catch {}
+
+  const uid = auth.currentUser?.uid;
+  if (!uid || !db) return true;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'karaoke_history', songKey));
+    return true;
+  } catch (err) {
+    console.warn('[Karaoke] Delete history item failed:', err);
+    return false;
+  }
+}
+
 export async function loadSongSyncOffset(videoId: string): Promise<number> {
   if (!videoId) return 0;
   let localVal = 0;
@@ -883,6 +973,7 @@ export async function searchYouTubeSongs(queryText: string): Promise<{
 export interface ResolveKaraokeResult {
   cached: boolean;
   song?: KaraokeSongData;
+  communityBaseSong?: KaraokeSongData;
   resolved?: {
     songKey: string;
     curatedId?: string;
@@ -930,6 +1021,7 @@ export async function resolveKaraokeSong(params: {
       return {
         cached: true,
         song: mergeSongWithPersonalOverride(cloudCached, personalOverride),
+        communityBaseSong: cloudCached,
       };
     }
 
@@ -988,6 +1080,7 @@ export async function resolveKaraokeSong(params: {
     return {
       cached: true,
       song: mergeSongWithPersonalOverride(data.song, personalOverride),
+      communityBaseSong: data.song,
     };
   }
 
@@ -1001,6 +1094,7 @@ export async function resolveKaraokeSong(params: {
       return {
         cached: true,
         song: mergeSongWithPersonalOverride(cloudCached2, personalOverride2),
+        communityBaseSong: cloudCached2,
       };
     }
   }
@@ -1109,7 +1203,7 @@ export async function explainKaraokeWord(
   word: string,
   lineText: string,
   language: KaraokeLanguage,
-  options?: { paidWithCredits?: boolean }
+  options?: { paidWithCredits?: boolean; songKey?: string }
 ): Promise<WordExplainResult> {
   const paidWithCredits = Boolean(options?.paidWithCredits);
   const byokKey = paidWithCredits ? null : getStoredByokKey();
@@ -1120,6 +1214,7 @@ export async function explainKaraokeWord(
       word,
       lineText,
       language,
+      songKey: options?.songKey || undefined,
       byokKey: byokKey || undefined,
       paidWithCredits,
     }),
@@ -1146,6 +1241,7 @@ export interface TranslatedLinePatch {
   thaiTranslation: string;
   reading: string;
   pinyin?: string;
+  aiProof?: string;
 }
 
 export async function translateKaraokeLines(params: {
@@ -1156,6 +1252,7 @@ export async function translateKaraokeLines(params: {
   languageLabel?: string;
   lines: Array<{ index: number; text: string }>;
   paidWithCredits?: boolean;
+  skipGlobalCache?: boolean;
 }): Promise<{
   translations: TranslatedLinePatch[];
   cacheEntry?: KaraokeCacheManifestEntry;
@@ -1177,6 +1274,7 @@ export async function translateKaraokeLines(params: {
       lines: params.lines,
       byokKey: byokKey || undefined,
       paidWithCredits,
+      skipGlobalCache: Boolean(params.skipGlobalCache),
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -1201,8 +1299,65 @@ export async function translateKaraokeLines(params: {
   }
   return {
     translations: Array.isArray(data.translations) ? data.translations : [],
+    cacheEntry: data.cacheEntry,
     usedByok: Boolean(data.usedByok),
     subscription: data.subscription,
     byokUsage: data.byokUsage,
   };
+}
+
+export async function mergeKaraokeAiTranslationsToCommunity(params: {
+  songKey: string;
+  translations: Array<{
+    index: number;
+    originalText: string;
+    thaiTranslation: string;
+    reading?: string;
+    pinyin?: string;
+    aiProof: string;
+  }>;
+}): Promise<{
+  ok: boolean;
+  addedCount: number;
+  skippedExistingCount?: number;
+  song?: KaraokeSongData;
+  cacheEntry?: KaraokeCacheManifestEntry;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/karaoke/community/merge-ai-translations', {
+      method: 'POST',
+      headers: await getFirebaseAuthHeaders(),
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      openLoginModal();
+      return {
+        ok: false,
+        addedCount: 0,
+        error: data?.error || 'กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนอัปเดตคำแปลลงชุมชนครับ',
+      };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        addedCount: 0,
+        error: data?.error || 'ไม่สามารถอัปเดตคำแปลลงชุมชนได้',
+      };
+    }
+    return {
+      ok: true,
+      addedCount: Number(data?.addedCount) || 0,
+      skippedExistingCount: Number(data?.skippedExistingCount) || 0,
+      song: data?.song,
+      cacheEntry: data?.cacheEntry,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      addedCount: 0,
+      error: err?.message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้',
+    };
+  }
 }
